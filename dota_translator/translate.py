@@ -11,6 +11,8 @@ from collections import OrderedDict, deque
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import __version__
+
 log = logging.getLogger(__name__)
 
 LANGUAGES = {
@@ -86,7 +88,7 @@ class Translation:
 
 def _request(url, headers=None, body=None, timeout=10.0):
     data = None if body is None else json.dumps(body).encode()
-    headers = {"User-Agent": "dota-translator/0.1", **({"Content-Type": "application/json"} if data else {}), **(headers or {})}
+    headers = {"User-Agent": f"dota-translator/{__version__}", **({"Content-Type": "application/json"} if data else {}), **(headers or {})}
     try:
         with urllib.request.urlopen(urllib.request.Request(url, data, headers), timeout=timeout) as r:
             return json.loads(r.read())

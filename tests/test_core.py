@@ -1,5 +1,6 @@
 import json
 import stat
+import struct
 import sys
 import tempfile
 import threading
@@ -10,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
 
-from dota_translator import core, gsi, translate
+from dota_translator import core, gsi, hud, translate
 from dota_translator.config import Config
 
 
@@ -112,7 +113,15 @@ class CoreFlow(Base):
         first, second = self.overlay.line.call_args_list
         self.assertTrue(first.kwargs["pending"])
         self.assertEqual(second.args[0], 7)
-        self.assertEqual(second.args[3:], ("go mid", "го мид"))
+        self.assertEqual(second.args[3:], ("go mid", "Russian: го мид"))
+
+    def test_note(self):
+        self.assertEqual(self.core.note("x", "zh"), "Chinese: x")
+        self.assertEqual(self.core.note("x", "??"), "x")
+        self.config["show_original"] = False
+        self.assertEqual(self.core.note("x", "ru"), "Russian")
+        self.config["show_language"] = False
+        self.assertEqual(self.core.note("x", "ru"), "")
 
     def test_known_languages_stay_out(self):
         self.say("gdzie idziesz", "where are you going", "pl")
@@ -129,6 +138,67 @@ class CoreFlow(Base):
         self.overlay.reset_mock()
         self.say("vamos mid", "go mid", "pt")
         self.overlay.line.assert_not_called()
+
+
+class ChatPosition(Base):
+    STYLE = ("junk\x01DOTAChat{width:1px;}DOTAChat#HudChat{vertical-align: bottom;y: -200px;width: 700px;height: 460px;}"
+             "DOTAChat#HudChat.Channeling{y: -320px;}"
+             "DOTAChat#HudChat #ChatLinesContainer,DOTAChat#HudChat #X{border: 0px;height: 150px;}")
+
+    def package(self, style):
+        data = style.encode("latin-1")
+        tree = (b"txt\0a\0b\0" + struct.pack("<IHHIIH", 0, 2, 0, 0, 0, 0xFFFF) + b"zz" + b"\0\0"
+                + b"vcss_c\0panorama/styles\0chat\0" + struct.pack("<IHHIIH", 0, 0, 3, 4, len(data), 0xFFFF)
+                + b"\0\0\0")
+        (self.tmp / "pak01_dir.vpk").write_bytes(struct.pack("<III4I", 0x55AA1234, 2, len(tree), 0, 0, 0, 0) + tree)
+        (self.tmp / "pak01_003.vpk").write_bytes(b"skip" + data)
+
+    def test_read_from_the_game(self):
+        self.package(self.STYLE)
+        self.assertEqual(hud.find_chat(self.tmp), hud.ChatBox(700, 200, 150))
+
+    def test_unreadable_files_fall_back(self):
+        self.assertEqual(hud.find_chat(None), hud.ChatBox())
+        for style in ("nothing here", self.STYLE.replace("700px", "9000px")):
+            self.package(style)
+            with self.assertLogs("dota_translator.hud", "WARNING"):
+                self.assertEqual(hud.find_chat(self.tmp), hud.ChatBox())
+
+    def test_time_on_screen(self):
+        self.assertEqual(hud.find_fade(None, []), 7)
+        (self.tmp / "cfg").mkdir()
+        saved = self.tmp / "userdata/1/570/remote/user_convars.vcfg"
+        launch = self.tmp / "userdata/1/config/localconfig.vdf"
+        for path in (saved, launch):
+            path.parent.mkdir(parents=True)
+
+        def fade():
+            return hud.find_fade(self.tmp, [self.tmp])
+        self.assertEqual(fade(), 7)
+        saved.write_text('"convars"\n{\n\t"dota_hud_chat_fade_time"\t\t"9.000000"\n}')
+        self.assertEqual(fade(), 9)
+        (self.tmp / "cfg/autoexec.cfg").write_text("// dota_hud_chat_fade_time 30\ndota_hud_chat_fade_time 12\n")
+        self.assertEqual(fade(), 12)
+        launch.write_text('"LaunchOptions" "-novid +dota_hud_chat_fade_time 20"')
+        self.assertEqual(fade(), 20)
+        self.assertEqual(hud.seconds_on_screen(self.config, hud.ChatBox(fade=20)), 20)
+        self.config["auto_duration"] = False
+        self.assertEqual(hud.seconds_on_screen(self.config, hud.ChatBox(fade=20)), 14)
+
+    def test_typed_values_are_kept_in_range(self):
+        self.assertEqual(hud.clamp("x", 27.34), 27.3)
+        self.assertEqual(hud.clamp("font_size", 500), 48)
+        self.assertIsInstance(hud.clamp("duration", 12.0), int)
+        self.assertEqual(hud.clamp("duration", -4), 2)
+
+    def test_scales_with_the_screen(self):
+        box = hud.ChatBox()
+        self.assertEqual(hud.overlay_place(self.config, box, 1920, 1080), (560, 419, 800))
+        self.assertEqual(hud.overlay_place(self.config, box, 3840, 2160), (1120, 838, 1600))
+        self.assertEqual(hud.overlay_place(self.config, box, 3440, 1440)[0], 1187)  # ultrawide: still centred
+        self.assertEqual(hud.reply_place(self.config, box, 1920, 1080), (560, 220))
+        self.config["auto_position"] = False
+        self.assertEqual(hud.overlay_place(self.config, box, 1000, 1000), (270, 360, 450))
 
 
 class Text(Base):

@@ -1,5 +1,6 @@
 __pycache__/
 *.pyc
 build/
+dota-translator-update/
 dist/
 *.spec

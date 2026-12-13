@@ -10,7 +10,7 @@ import urllib.request
 from tkinter import font as tkfont
 from tkinter import ttk
 
-from . import win32
+from . import hud, update, win32
 from .core import Core
 from .translate import ENGINES, LANGUAGES, suggest_models
 
@@ -27,7 +27,7 @@ def split_words(text: str) -> list[str]:
 
 class Overlay:
     def __init__(self, root, config):
-        self.config, self._rows, self._next = config, {}, 0
+        self.config, self._rows, self._next, self.chat = config, {}, 0, hud.ChatBox()
         self.window = tk.Toplevel(root, bg=CLEAR)
         self.window.overrideredirect(True)
         self.canvas = tk.Canvas(self.window, bg=CLEAR, highlightthickness=0, borderwidth=0)
@@ -39,12 +39,12 @@ class Overlay:
         self.small = tkfont.Font(root, family="Segoe UI")
         self._expire()
 
-    def line(self, row, speaker, channel, text, original="", pending=False) -> int:
+    def line(self, row, speaker, channel, text, note="", pending=False) -> int:
         name, colour = speaker
         parts = [("[Allies] ", TEXT, self.bold)] if channel == "team" else []
         parts += [(name, colour, self.bold), (": ", TEXT, self.bold), (text, TEXT, self.italic if pending else self.bold)]
-        if original and original != text and self.config["show_original"]:
-            parts.append((f" ({original})", DIM, self.small))
+        if note:
+            parts.append((f" ({note})", DIM, self.small))
         return self._put(row, parts)
 
     def notice(self, text):
@@ -53,7 +53,7 @@ class Overlay:
     def _put(self, row, parts) -> int:
         if row not in self._rows:
             row, self._next = self._next, self._next + 1
-        self._rows[row] = (parts, time.monotonic() + self.config["duration"])
+        self._rows[row] = (parts, time.monotonic() + hud.seconds_on_screen(self.config, self.chat))
         while len(self._rows) > self.config["max_lines"]:
             del self._rows[min(self._rows)]
         self.refresh()
@@ -77,20 +77,22 @@ class Overlay:
         if not self._rows:
             self.window.withdraw()
             return
-        size = self.config["font_size"]
-        for face, points in ((self.bold, size), (self.italic, size), (self.small, round(size * 0.88))):
-            face.configure(size=points)
+        self.resize_fonts()
         screen_w, screen_h = self.window.winfo_screenwidth(), self.window.winfo_screenheight()
-        left, bottom = screen_w * self.config["x"] // 100, screen_h * self.config["y"] // 100
-        width = screen_w * min(45, 100 - self.config["x"]) // 100
+        left, bottom, width = hud.overlay_place(self.config, self.chat, screen_w, screen_h)
         step, y = self.bold.metrics("linespace"), 2
         for _row, (parts, _until) in sorted(self._rows.items()):
-            y = self._draw(parts, y, width, step) + 2
+            y = self.draw(self.canvas, parts, y, width, step) + 2
         self.window.geometry(f"{width}x{y}+{left}+{screen_h - bottom - y}")
         self.window.deiconify()
         win32.raise_overlay(self.window)
 
-    def _draw(self, parts, y, width, step) -> int:
+    def resize_fonts(self):
+        size = self.config["font_size"]
+        for face, points in ((self.bold, size), (self.italic, size), (self.small, round(size * 0.88))):
+            face.configure(size=points)
+
+    def draw(self, canvas, parts, y, width, step) -> int:
         """One chat line, wrapped. Returns where the next one starts."""
         x = 2
         for text, colour, face in parts:
@@ -102,8 +104,8 @@ class Overlay:
                     w = face.measure(word)
                 base = y + self.bold.metrics("ascent") - face.metrics("ascent")
                 for dx, dy in ((-1, -1), (1, -1), (-1, 1), (1, 1), (0, 2)):
-                    self.canvas.create_text(x + dx, base + dy, text=word, font=face, fill="#000000", anchor="nw")
-                self.canvas.create_text(x, base, text=word, font=face, fill=colour, anchor="nw")
+                    canvas.create_text(x + dx, base + dy, text=word, font=face, fill="#000000", anchor="nw")
+                canvas.create_text(x, base, text=word, font=face, fill=colour, anchor="nw")
                 x += w
         return y + step
 
@@ -111,8 +113,8 @@ class Overlay:
 class ReplyBox:
     """Enter sends, Escape cancels, Tab switches team/all, Up/Down changes the language."""
 
-    def __init__(self, root, config, on_send):
-        self.config, self.on_send = config, on_send
+    def __init__(self, root, config, overlay, on_send):
+        self.config, self.overlay, self.on_send = config, overlay, on_send
         self.channel, self.lang, self.game = "team", "ru", None
         self.window = tk.Toplevel(root, bg="#0a0d10", highlightthickness=1, highlightbackground=GOLD,
                                   highlightcolor=GOLD, padx=10, pady=8)
@@ -133,9 +135,10 @@ class ReplyBox:
         self.channel, self.lang = channel, lang
         self.entry.delete(0, "end")
         self._label()
-        x = self.window.winfo_screenwidth() * self.config["x"] // 100
-        y = self.window.winfo_screenheight() * (100 - max(0, self.config["y"] - 2)) // 100
-        self.window.geometry(f"+{x}+{y}")
+        height = self.window.winfo_screenheight()
+        x, up = hud.reply_place(self.config, self.overlay.chat, self.window.winfo_screenwidth(), height)
+        self.window.update_idletasks()
+        self.window.geometry(f"+{x}+{height - up - self.window.winfo_reqheight()}")
         self.window.deiconify()
         self.window.lift()
         self.window.update_idletasks()
@@ -169,16 +172,18 @@ class ReplyBox:
 
 class Settings:
     def __init__(self, app):
-        self.app, self.core, self.config, self._loading, self._row = app, app.core, app.config, False, 0
+        self.app, self.core, self.config, self._loading = app, app.core, app.config, False
         self.window = tk.Toplevel(app.root)
         self.window.title("Dota Translator")
         self.window.resizable(False, False)
-        self.grid = ttk.Frame(self.window, padding=16)
-        self.grid.pack(fill="both", expand=True)
-        self.grid.columnconfigure(1, weight=1, minsize=360)
-
-        self.status = self._wide(ttk.Label(self.grid, wraplength=520))
-        self._heading("Translation")
+        outer = ttk.Frame(self.window, padding=14)
+        outer.pack(fill="both", expand=True)
+        self.status = ttk.Label(outer, wraplength=520)
+        self.status.pack(anchor="w", pady=(0, 10))
+        self.tabs = ttk.Notebook(outer)
+        self.tabs.pack(fill="both", expand=True)
+        ttk.Button(outer, text="Quit Dota Translator", command=app.quit).pack(anchor="e", pady=(10, 0))
+        self._page("Translation")
         self._combo("Translate into", "target", LANGUAGES)
         self.known = self._entry("Languages I read", self._known_changed)
         self.known.set(", ".join(self.config["known"]))
@@ -201,20 +206,36 @@ class Settings:
         self._wide(ttk.Button(self.grid, text="Test translation", command=self._test))
         self.result = self._wide(ttk.Label(self.grid, wraplength=520))
 
-        self._heading("Overlay")
-        self._scale("Distance from left (%)", "x", 0, 80)
-        self._scale("Height from bottom (%)", "y", 0, 90)
-        self._scale("Text size", "font_size", 10, 32)
-        self._scale("Seconds on screen", "duration", 4, 60)
+        self._page("Overlay")
+        self._check("Place it just above Dota's own chat", "auto_position", self._placed)
+        first = self._row
+        self._scale("Distance from left (%)", "x")
+        self._scale("Height from bottom (%)", "y")
+        self.place_rows = [c for c in self.grid.winfo_children() if int(c.grid_info()["row"]) >= first]
+        self._scale("Text size", "font_size")
+        self.preview = self._wide(tk.Canvas(self.grid, height=84, bg="#2a3b28", highlightthickness=0))
+        self.preview.grid(sticky="ew")
+        self.preview.bind("<Configure>", lambda _event: self._shown())
+        self._check(f"Keep lines as long as Dota's own chat does ({app.overlay.chat.fade:g} seconds)", "auto_duration",
+                    self._placed)
+        first = self._row
+        self._scale("Seconds on screen", "duration")
+        self.time_rows = self.grid.grid_slaves(row=first)
         self._check("Show the original next to the translation", "show_original")
+        self._check("Show which language it was in", "show_language")
         self._wide(ttk.Button(self.grid, text="Show sample lines", command=self.core.sample))
 
-        self._heading("Replies")
+        self._page("Replies")
         self._check("Ctrl+Enter (allies) and Ctrl+Shift+Enter (all) open the reply box in Dota", "hotkeys")
         self._combo("After translating", "send_mode", {
             "clipboard": "Copy it, I paste it myself", "keys": "Paste and send it in Dota (presses keys)"})
-        self._wide(ttk.Button(self.grid, text="Quit Dota Translator", command=app.quit)).grid(sticky="e")
+
+        self._page("Updates")
+        self._check("Look for new versions and download them", "auto_update")
+        self.version = self._wide(ttk.Label(self.grid, wraplength=520))
+        self.update_button = self._wide(ttk.Button(self.grid, command=self._update))
         self._show_engine()
+        self._placed()
         self._tick()
 
     # ---- layout helpers
@@ -223,8 +244,11 @@ class Settings:
         self._row += 1
         return widget
 
-    def _heading(self, text):
-        self._wide(ttk.Label(self.grid, text=text, font=("Segoe UI", 10, "bold")))
+    def _page(self, title):
+        """Start a tab. Everything added after this lands in it."""
+        self.grid, self._row = ttk.Frame(self.tabs, padding=14), 0
+        self.grid.columnconfigure(1, weight=1, minsize=360)
+        self.tabs.add(self.grid, text=title)
 
     def _add(self, text, widget):
         ttk.Label(self.grid, text=text).grid(row=self._row, column=0, sticky="w", padx=(0, 12), pady=3)
@@ -249,24 +273,60 @@ class Settings:
         combo.bind("<<ComboboxSelected>>", changed)
         self._add(text, combo)
 
-    def _scale(self, text, field, low, high):
+    def _scale(self, text, field):
+        """A slider and a box to type in, for the same value."""
+        low, high, decimals = hud.RANGES[field]
         box = ttk.Frame(self.grid)
-        number = ttk.Label(box, width=4, text=self.config[field], anchor="e")
+        slider = ttk.Scale(box, from_=low, to=high, value=self.config[field], length=440)
+        number = ttk.Spinbox(box, from_=low, to=high, increment=10 ** -decimals, width=6, justify="right")
+        number.set(self.config[field])
 
-        def changed(value):
-            value = round(float(value))
+        def changed(value, typed=False):
+            try:
+                value = hud.clamp(field, float(str(value).replace(",", ".")))
+            except ValueError:
+                value = self.config[field]  # not a number: put the last one back
+            number.set(value)
+            if typed:
+                slider.configure(value=value)
             if value != self.config[field]:
-                number.configure(text=value)
                 self._set(field, value)
-                self.app.overlay.refresh()
-        ttk.Scale(box, from_=low, to=high, value=self.config[field], command=changed).pack(
-            side="left", fill="x", expand=True)
-        number.pack(side="left")
+                self._shown()
+        slider.configure(command=changed)
+        number.configure(command=lambda: changed(number.get(), True))
+        for event in ("<Return>", "<FocusOut>"):
+            number.bind(event, lambda _event: changed(number.get(), True))
+        slider.pack(side="left", fill="x", expand=True)
+        number.pack(side="left", padx=(8, 0))
         self._add(text, box)
+        return slider, number
 
-    def _check(self, text, field):
+    def _placed(self):
+        for widget in self.place_rows:
+            widget.grid_remove() if self.config["auto_position"] else widget.grid()
+        for widget in self.time_rows:
+            widget.grid_remove() if self.config["auto_duration"] else widget.grid()
+        self._shown()
+
+    def _shown(self):
+        """Show the new look at once, in the preview and in any lines on the screen."""
+        overlay = self.app.overlay
+        overlay.refresh()
+        overlay.resize_fonts()
+        step = overlay.bold.metrics("linespace")
+        self.preview.delete("all")
+        # Wider than the strip: cut off there, not wrapped
+        overlay.draw(self.preview, [("Blue", "#3375FF", overlay.bold), (": go rosh after the fight", TEXT, overlay.bold),
+                                    (" (Russian: го рошан)", DIM, overlay.small)], (84 - step) // 2, 10000, step)
+
+    def _check(self, text, field, after=None):
         value = tk.BooleanVar(self.window, self.config[field])
-        button = ttk.Checkbutton(self.grid, text=text, variable=value, command=lambda: self._set(field, value.get()))
+
+        def changed():
+            self._set(field, value.get())
+            if after:
+                after()
+        button = ttk.Checkbutton(self.grid, text=text, variable=value, command=changed)
         button.value = value  # Tk drops a variable nobody holds
         self._wide(button)
 
@@ -282,7 +342,16 @@ class Settings:
     def _tick(self):
         if self.window.winfo_exists():
             self.status.configure(text=self.core.status())
+            updater = self.core.updater
+            self.version.configure(text=updater.text)
+            self.update_button.configure(text="Restart and update" if updater.ready else "Check now")
             self.window.after(1000, self._tick)
+
+    def _update(self):
+        if self.core.updater.ready:
+            self.app.restart_for_update()
+        else:
+            self.core.check_updates()
 
     def _show_engine(self):
         engine_id = self.config["engine"]
@@ -340,12 +409,14 @@ class Settings:
 class App:
     def __init__(self, config):
         self.config, self._queue, self.settings = config, queue.SimpleQueue(), None
+        self.restart = False
         self.root = tk.Tk()
         self.root.withdraw()
         self.overlay = Overlay(self.root, config)
         self.core = Core(config, self.call, self.overlay, self.deliver)
-        self.reply_box = ReplyBox(self.root, config, self.core.reply)
+        self.reply_box = ReplyBox(self.root, config, self.overlay, self.core.reply)
         self.core.connect(lambda command: self.call(self.command, command))
+        self.core.watch_updates()
         win32.Hotkeys(lambda: self.config["hotkeys"], lambda channel: self.call(self.open_reply, channel)).start()
         self._pump()
 
@@ -389,6 +460,10 @@ class App:
             return f"Dota was not in front. Copied, paste with Ctrl+V: {text}"
         return f"Copied, paste with Ctrl+V: {text}"
 
+    def restart_for_update(self):
+        self.restart = True
+        self.quit()
+
     def quit(self):
         self.core.close()
         self.root.destroy()
@@ -411,9 +486,14 @@ def run(config, argv) -> int:
         command = "reply-all"
     if tell_running(config, command) or command == "quit":
         return 0
+    if update.apply():  # no other copy is running
+        update.start_again(argv)
+        return 0
     win32.dpi_aware()
     app = App(config)
     if command != "settings" or "--hidden" not in argv:
         app.call(app.command, command)
     app.root.mainloop()
+    if app.restart:
+        update.start_again([])
     return 0

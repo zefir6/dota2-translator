@@ -14,9 +14,11 @@ try:
 except (ValueError, ImportError):
     Layer = None
 
+from . import hud  # noqa: E402
 from .translate import LANGUAGES  # noqa: E402
 
 CSS = b"""
+.dt-preview { background: #2a3b28; border-radius: 6px; padding: 0 10px; }
 window.dt-clear { background: transparent; }
 .dt-line { color: #f1efe8; font-weight: 600;
   text-shadow: 1px 1px 1px #000, -1px 1px 1px #000, 1px -1px 1px #000, -1px -1px 1px #000, 0 2px 4px #000; }
@@ -64,21 +66,23 @@ def _float_window(namespace: str, keyboard: bool) -> Gtk.Window:
     return window
 
 
-def _place(window: Gtk.Window, x_percent: float, y_percent: float):
-    """Put the window's bottom-left corner at this share of the screen."""
-    width, height = _screen_size()
-    x, y = int(width * x_percent / 100), int(height * y_percent / 100)
+def _place(window: Gtk.Window, x: int, y: int):
+    """Put the window's bottom-left corner here, y counted up from the bottom of the screen."""
     if window.dt_layered:
         Layer.set_margin(window, Layer.Edge.LEFT, x)
         Layer.set_margin(window, Layer.Edge.BOTTOM, y)
     else:
-        window.move(x, height - y - window.get_size()[1])
+        window.move(x, _screen_size()[1] - y - window.get_size()[1])
+
+
+def sized(markup: str, points: float) -> str:
+    return f'<span size="{int(points * 1000)}">{markup}</span>'
 
 
 class Overlay:
     def __init__(self, config):
-        self.config = config
-        self._rows: dict[int, tuple[Gtk.Label, float]] = {}
+        self.config, self.chat = config, hud.ChatBox()
+        self._rows: dict[int, tuple[Gtk.Label, str, float]] = {}
         self._next = 0
         self.window = _float_window("dota-translator", keyboard=False)
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
@@ -91,14 +95,14 @@ class Overlay:
     def _click_through(self, window, *_):
         window.input_shape_combine_region(cairo.Region())
 
-    def line(self, row: int | None, speaker, channel: str, text: str, original: str = "", pending=False) -> int:
+    def line(self, row: int | None, speaker, channel: str, text: str, note: str = "", pending=False) -> int:
         """Add a chat line, or rewrite the given one."""
         esc = GLib.markup_escape_text
         name, colour = speaker
         tag = "[Allies] " if channel == "team" else ""
         body = f"<i>{esc(text)}</i>" if pending else esc(text)
-        if original and original != text and self.config["show_original"]:
-            body += f' <span weight="normal" alpha="75%" size="88%">({esc(original)})</span>'
+        if note:
+            body += f' <span weight="normal" alpha="75%" size="88%">({esc(note)})</span>'
         return self._put(row, f'{tag}<span foreground="{colour}">{esc(name)}</span>: {body}')
 
     def notice(self, text: str):
@@ -111,9 +115,8 @@ class Overlay:
             label = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
             label.get_style_context().add_class("dt-line")
             self.box.pack_start(label, False, False, 0)
-        label.set_markup(f'<span size="{int(self.config["font_size"] * 1000)}">{markup}</span>')
         label.show()
-        self._rows[row] = (label, time.monotonic() + self.config["duration"])
+        self._rows[row] = (label, markup, time.monotonic() + hud.seconds_on_screen(self.config, self.chat))
         while len(self._rows) > self.config["max_lines"]:
             self._drop(min(self._rows))
         self.refresh()
@@ -129,7 +132,7 @@ class Overlay:
 
     def _expire(self):
         now = time.monotonic()
-        old = [row for row, (_label, until) in self._rows.items() if until < now]
+        old = [row for row, (_label, _markup, until) in self._rows.items() if until < now]
         for row in old:
             self._drop(row)
         if old:
@@ -140,8 +143,10 @@ class Overlay:
         if not self._rows:
             self.window.hide()
             return
-        _place(self.window, self.config["x"], self.config["y"])
-        width = int(_screen_size()[0] * min(45, 100 - self.config["x"]) / 100)
+        for label, markup, _until in self._rows.values():
+            label.set_markup(sized(markup, self.config["font_size"]))
+        x, y, width = hud.overlay_place(self.config, self.chat, *_screen_size())
+        _place(self.window, x, y)
         self.box.set_size_request(width, -1)  # fixed, or wrapping labels collapse to a column
         self.window.show()
         self.window.resize(width, 1)  # as low as the text allows
@@ -150,8 +155,8 @@ class Overlay:
 class ReplyBox:
     """Enter sends, Escape cancels, Tab switches team/all, Up/Down changes the language."""
 
-    def __init__(self, config, on_send):
-        self.config, self.on_send = config, on_send
+    def __init__(self, config, overlay, on_send):
+        self.config, self.overlay, self.on_send = config, overlay, on_send
         self.channel, self.lang = "team", "ru"
         self.window = _float_window("dota-translator-reply", keyboard=True)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -170,7 +175,7 @@ class ReplyBox:
         self.channel, self.lang = channel, lang
         self.entry.set_text("")
         self._label()
-        _place(self.window, self.config["x"], max(0, self.config["y"] - 12))
+        _place(self.window, *hud.reply_place(self.config, self.overlay.chat, *_screen_size()))
         self.window.show()
         self.window.present()
         self.entry.grab_focus()

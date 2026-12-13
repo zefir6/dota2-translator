@@ -6,10 +6,13 @@ A front end (gtk_app, win_app) gives it:
     deliver(text, channel) -> str      put a reply in reach of the player; returns a notice, or ""
 """
 import logging
+import threading
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
-from . import gsi
+from . import gsi, hud
+from .update import Updater
 from .translate import LANGUAGES, TranslationError, Translator, needs_translation, script_language
 
 log = logging.getLogger(__name__)
@@ -22,6 +25,8 @@ class Core:
         self.config, self.call, self.overlay, self.deliver = config, call, overlay, deliver
         self.translator = Translator(config)
         self.pool = ThreadPoolExecutor(4)
+        self.updater = Updater()
+        self._closing = threading.Event()
         self.server = None
         self.problem = ""
         self.last_lang = "ru"
@@ -39,13 +44,33 @@ class Core:
         if not dota:
             self.problem = 'Dota 2 was not found. Set "dota_dir" in config.json.'
             return
+        steam = gsi.steam_roots(Path.home())
+        # Takes most of a second, and until then the usual position will do
+        self.pool.submit(lambda: self.call(setattr, self.overlay, "chat", hud.find_chat(dota, steam)))
         try:
             if gsi.install(dota, config["port"], config["token"]):
                 self.overlay.notice("Dota Translator is set up. Restart Dota 2 once if it is running.")
         except OSError as e:
             self.problem = f"Cannot write Dota's chat feed config: {e}"
 
+    def watch_updates(self):
+        """Look for a new version soon after the start and every six hours, but not during a match."""
+        def loop():
+            wait = 10
+            while not self._closing.wait(wait):
+                if not self.config["auto_update"] or (self.server and self.server.in_match):
+                    wait = 300
+                    continue
+                if self.updater.check():
+                    self.call(self.overlay.notice, self.updater.text)
+                wait = 6 * 3600
+        threading.Thread(target=loop, daemon=True).start()
+
+    def check_updates(self):
+        threading.Thread(target=self.updater.check, daemon=True).start()
+
     def close(self):
+        self._closing.set()
         if self.server:
             self.server.stop()
         self.pool.shutdown(wait=False, cancel_futures=True)
@@ -96,7 +121,15 @@ class Core:
             if row is not None:
                 self.overlay.remove(row)
             return
-        self.overlay.line(row, message.speaker, message.channel, result.text, message.text)
+        self.overlay.line(row, message.speaker, message.channel, result.text, self.note(message.text, lang))
+
+    def note(self, original: str, lang: str) -> str:
+        """What goes in brackets after a translation: "Russian: го мид"."""
+        name = {"zh": "Chinese", "pt": "Portuguese"}.get(lang) or LANGUAGES.get(lang, "")
+        parts = [name] if name and self.config["show_language"] else []
+        if self.config["show_original"]:
+            parts.append(original)
+        return ": ".join(parts)
 
     # ---- our lines
     def reply(self, text, channel, lang):

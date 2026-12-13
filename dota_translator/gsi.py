@@ -125,9 +125,13 @@ class GSIServer:
         self.port = self._server.server_port
         threading.Thread(target=self._server.serve_forever, daemon=True).start()
 
+    @property
+    def in_match(self) -> bool:
+        return bool(self.last_match) and time.monotonic() - self.last_match < 30
+
     def status(self) -> str:
         now = time.monotonic()
-        if self.last_match and now - self.last_match < 30:
+        if self.in_match:
             return "In a match, translating chat"
         if self.last_payload and now - self.last_payload < 30:
             return "Connected to Dota 2, not in a match"

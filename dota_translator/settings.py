@@ -1,7 +1,9 @@
 """Settings window. Display changes apply at once; everything is saved as it changes."""
 import threading
-from gi.repository import GLib, Gtk
+from gi.repository import GLib, Gtk, Pango
 
+from . import hud
+from .overlay import sized
 from .translate import ENGINES, LANGUAGES, TranslationError, suggest_models
 
 
@@ -11,14 +13,14 @@ class SettingsWindow(Gtk.ApplicationWindow):
         self.app, self.config = app, app.config
         self._loading = False
         self.set_border_width(16)
-        self.grid = Gtk.Grid(column_spacing=12, row_spacing=9)
-        self.add(self.grid)
-        self._row = 0
-
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.add(outer)
         self.status = Gtk.Label(xalign=0, wrap=True, max_width_chars=60)
-        self._wide(self.status)
+        self.tabs = Gtk.Notebook()
+        outer.pack_start(self.status, False, False, 0)
+        outer.pack_start(self.tabs, True, True, 0)
 
-        self._heading("Translation")
+        self._page("Translation")
         self._combo("Translate into", "target", LANGUAGES)
         self.known = Gtk.Entry(text=", ".join(self.config["known"]), hexpand=True,
                                tooltip_text="Language codes to leave alone, for example: en, pl")
@@ -48,26 +50,44 @@ class SettingsWindow(Gtk.ApplicationWindow):
         self.result = Gtk.Label(xalign=0, wrap=True, max_width_chars=60, selectable=True)
         self._wide(self.result)
 
-        self._heading("Overlay")
-        self._scale("Distance from left (%)", "x", 0, 80)
-        self._scale("Height from bottom (%)", "y", 0, 90)
-        self._scale("Text size", "font_size", 10, 32)
-        self._scale("Seconds on screen", "duration", 4, 60)
+        self._page("Overlay")
+        self._check("Place it just above Dota's own chat", "auto_position", self._placed)
+        self.place_rows = [*self._scale("Distance from left (%)", "x"),
+                           *self._scale("Height from bottom (%)", "y")]
+        self._scale("Text size", "font_size")
+        self.preview = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
+        self.preview.get_style_context().add_class("dt-line")
+        strip = Gtk.Box()
+        strip.get_style_context().add_class("dt-preview")
+        strip.set_size_request(-1, 84)  # room for the largest size, so the window does not jump
+        strip.pack_start(self.preview, True, True, 0)
+        self._wide(strip)
+        self._check(f"Keep lines as long as Dota's own chat does ({app.overlay.chat.fade:g} seconds)", "auto_duration",
+                    self._placed)
+        self.time_rows = self._scale("Seconds on screen", "duration")
         self._check("Show the original next to the translation", "show_original")
+        self._check("Show which language it was in", "show_language")
         sample = Gtk.Button(label="Show sample lines", halign=Gtk.Align.START)
         sample.connect("clicked", lambda *_: app.core.sample())
         self._wide(sample)
 
-        self._heading("Replies")
+        self._page("Replies")
         self._combo("After translating", "send_mode", {
             "clipboard": "Copy it, I paste it myself", "keys": "Paste and send it in Dota (presses keys)"})
 
+        self._page("Updates")
+        self._check("Look for new versions and download them", "auto_update")
+        self.version = self._wide(Gtk.Label(xalign=0, wrap=True, max_width_chars=60, selectable=True))
+        self.update_button = self._wide(Gtk.Button(halign=Gtk.Align.START))
+        self.update_button.connect("clicked", self._update)
+
         quit_button = Gtk.Button(label="Quit Dota Translator", halign=Gtk.Align.END)
         quit_button.connect("clicked", lambda *_: app.quit())
-        self._wide(quit_button)
+        outer.pack_start(quit_button, False, False, 0)
 
-        self.grid.show_all()
+        outer.show_all()
         self._show_engine()
+        self._placed()
         self._tick()
         self._timer = GLib.timeout_add_seconds(1, self._tick)
         self.connect("destroy", lambda *_: GLib.source_remove(self._timer))
@@ -78,8 +98,10 @@ class SettingsWindow(Gtk.ApplicationWindow):
         self._row += 1
         return widget
 
-    def _heading(self, text):
-        self._wide(Gtk.Label(label=f"<b>{text}</b>", use_markup=True, xalign=0, margin_top=8))
+    def _page(self, title):
+        """Start a tab. Everything added after this lands in it."""
+        self.grid, self._row = Gtk.Grid(column_spacing=12, row_spacing=9, border_width=14), 0
+        self.tabs.append_page(self.grid, Gtk.Label(label=title))
 
     def _add(self, text, widget):
         label = Gtk.Label(label=text, xalign=0)
@@ -102,16 +124,48 @@ class SettingsWindow(Gtk.ApplicationWindow):
         combo.connect("changed", changed)
         self._add(text, combo)
 
-    def _scale(self, text, field, low, high):
-        scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, low, high, 1)
-        scale.set_value(self.config[field])
-        scale.set_value_pos(Gtk.PositionType.RIGHT)
-        scale.connect("value-changed", lambda s: self._set(field, int(s.get_value())) or self.app.overlay.refresh())
-        self._add(text, scale)
+    def _scale(self, text, field):
+        """A slider and a box to type in, for the same value."""
+        low, high, decimals = hud.RANGES[field]
+        step = 10 ** -decimals
+        value = Gtk.Adjustment(value=self.config[field], lower=low, upper=high, step_increment=step, page_increment=5)
+        scale = Gtk.Scale(adjustment=value, digits=decimals, draw_value=False, hexpand=True)
+        scale.set_size_request(440, -1)
+        number = Gtk.SpinButton(adjustment=value, digits=decimals, climb_rate=step, width_chars=5)
 
-    def _check(self, text, field):
+        def changed(_):
+            new = hud.clamp(field, value.get_value())
+            if new != self.config[field]:
+                self._set(field, new)
+                self._shown()
+        value.connect("value-changed", changed)
+        box = Gtk.Box(spacing=8)
+        box.pack_start(scale, True, True, 0)
+        box.pack_start(number, False, False, 0)
+        return self._add(text, box)
+
+    def _placed(self):
+        for widget in self.place_rows:
+            widget.set_visible(not self.config["auto_position"])
+        for widget in self.time_rows:
+            widget.set_visible(not self.config["auto_duration"])
+        self._shown()
+
+    def _shown(self):
+        """Show the new look at once, in the preview and in any lines on the screen."""
+        self.preview.set_markup(sized('<span foreground="#3375FF">Blue</span>: go rosh after the fight '
+                                      '<span weight="normal" alpha="75%" size="88%">(Russian: го рошан)</span>',
+                                      self.config["font_size"]))
+        self.app.overlay.refresh()
+
+    def _check(self, text, field, after=None):
         check = Gtk.CheckButton(label=text, active=self.config[field])
-        check.connect("toggled", lambda c: self._set(field, c.get_active()))
+
+        def changed(_):
+            self._set(field, check.get_active())
+            if after:
+                after()
+        check.connect("toggled", changed)
         return self._wide(check)
 
     # ---- behaviour
@@ -125,7 +179,17 @@ class SettingsWindow(Gtk.ApplicationWindow):
 
     def _tick(self):
         self.status.set_text(self.app.core.status())
+        updater = self.app.core.updater
+        if self.version.get_text() != updater.text:  # setting it again would drop a selection
+            self.version.set_text(updater.text)
+        self.update_button.set_label("Restart and update" if updater.ready else "Check now")
         return True
+
+    def _update(self, _button):
+        if self.app.core.updater.ready:
+            self.app.restart_for_update()
+        else:
+            self.app.core.check_updates()
 
     def _show_engine(self):
         engine_id = self.config["engine"]

@@ -11,7 +11,7 @@ import gi  # noqa: E402
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gio, GLib, Gtk  # noqa: E402
 
-from . import send  # noqa: E402
+from . import send, update  # noqa: E402
 from .core import Core  # noqa: E402
 from .overlay import Overlay, ReplyBox, load_css  # noqa: E402
 from .settings import SettingsWindow  # noqa: E402
@@ -28,15 +28,20 @@ class App(Gtk.Application):
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
         self.config = config
         self.settings = None
+        self.restart = False
 
     def do_startup(self):
         Gtk.Application.do_startup(self)
+        # Only the first copy gets here, so nobody is using the files
+        if update.apply():
+            update.start_again(sys.argv[1:])
         load_css()
         self.overlay = Overlay(self.config)
         self.core = Core(self.config, call, self.overlay, self.deliver)
-        self.reply_box = ReplyBox(self.config, self.core.reply)
+        self.reply_box = ReplyBox(self.config, self.overlay, self.core.reply)
         self.hold()  # keep running with no window open
         self.core.connect()
+        self.core.watch_updates()
 
     def do_shutdown(self):
         self.core.close()
@@ -60,6 +65,10 @@ class App(Gtk.Application):
             self.settings.connect("destroy", lambda *_: setattr(self, "settings", None))
         self.settings.present()
 
+    def restart_for_update(self):
+        self.restart = True
+        self.quit()
+
     def deliver(self, text, channel):
         if not send.copy(text):
             return f"Could not copy (is wl-clipboard installed?): {text}"
@@ -71,4 +80,8 @@ class App(Gtk.Application):
 
 
 def run(config, argv) -> int:
-    return App(config).run([sys.argv[0], *argv])
+    app = App(config)
+    code = app.run([sys.argv[0], *argv])
+    if app.restart:
+        update.start_again([])
+    return code

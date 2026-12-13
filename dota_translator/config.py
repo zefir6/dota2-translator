@@ -19,15 +19,19 @@ DEFAULTS = {
     "engine": "google",
     "engines": {},            # engine id -> {"key", "model", "base_url"}
     "google_fallback": True,
+    "auto_update": True,
     "port": 47920,
     "token": "",
     "dota_dir": "",
     "send_mode": "clipboard", # or "keys"
     "hotkeys": True,          # Windows only
     "show_original": True,
+    "show_language": True,
     "font_size": 16,
+    "auto_position": True,    # above the game's own chat; x and y are for doing it by hand
     "x": 27,                  # % of the screen from the left
     "y": 36,                  # % of the screen from the bottom
+    "auto_duration": True,    # as long as the game's own chat; duration is for doing it by hand
     "duration": 14,
     "max_lines": 6,
 }

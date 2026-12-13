@@ -13,6 +13,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: The tag matches the program's version  # or every copy would update again and again
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: test "$GITHUB_REF_NAME" = "v$(python3 -c 'import dota_translator as d; print(d.__version__)')"
       - name: Install GTK
         run: |
           sudo apt-get update
@@ -34,6 +37,11 @@ jobs:
           wait $pid
           SH
           XDG_CONFIG_HOME=/tmp/try/config timeout 60 xvfb-run -a dbus-run-session bash /tmp/try/run.sh
+      - name: It swaps in a downloaded update
+        run: |
+          python3 packaging/stage_update.py /tmp/try/dota-translator dist/DotaTranslator-linux.tar.gz
+          XDG_CONFIG_HOME=/tmp/try/config timeout 60 xvfb-run -a dbus-run-session bash /tmp/try/run.sh
+          cmp LICENSE /tmp/try/dota-translator/LICENSE
       - uses: actions/upload-artifact@v4
         with:
           name: DotaTranslator-linux
@@ -61,6 +69,18 @@ jobs:
       - name: Pack
         shell: pwsh
         run: Compress-Archive dist\DotaTranslator.exe, README.md, LICENSE, THIRD_PARTY.md dist\DotaTranslator-windows.zip
+      - name: It swaps in a downloaded update
+        shell: pwsh
+        run: |
+          Expand-Archive dist\DotaTranslator-windows.zip try
+          python packaging\stage_update.py try dist\DotaTranslator-windows.zip
+          Start-Process try\DotaTranslator.exe -ArgumentList '--hidden'
+          Start-Sleep 30
+          if ((Get-FileHash try\LICENSE).Hash -ne (Get-FileHash LICENSE).Hash) { throw "not updated" }
+          if (-not (Get-Process DotaTranslator -ErrorAction SilentlyContinue)) { throw "did not start again" }
+          Start-Process try\DotaTranslator.exe -ArgumentList 'quit' -Wait
+          Start-Sleep 5
+          if (Get-Process DotaTranslator -ErrorAction SilentlyContinue) { throw "did not quit" }
       - uses: actions/upload-artifact@v4
         with:
           name: DotaTranslator-windows

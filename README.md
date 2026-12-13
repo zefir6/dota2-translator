@@ -2,7 +2,7 @@
 
 Live translation of Dota 2 chat for Linux and Windows, drawn over the game:
 
-    [Allies] Blue: Let's Roshan after the fight (го рошан после драки)
+    [Allies] Blue: Let's Roshan after the fight (Russian: го рошан после драки)
 
 Chat comes from **Game State Integration**, the feed Valve built into Dota for overlays. The app never
 reads the game's memory, injects code or sniffs traffic. Valve has not reviewed it; use it at your own risk.
@@ -52,7 +52,12 @@ and use **Quit** at the bottom to stop it.
 
 ### Update and remove
 
-To update, quit the app and unpack the new version over the old one. To remove it, run `dota-translator uninstall`
+The app looks for a new [release](https://github.com/zefir6/dota2-translator/releases) when it starts and every six
+hours, never during a match. It downloads it, checks it against the SHA-256 GitHub publishes, and installs it the
+next time the app starts. *Restart and update* in the settings does that at once. The check can be turned off there;
+it sends nothing but an ordinary request to GitHub. A git checkout is never changed: use `git pull`.
+
+To remove the app, run `dota-translator uninstall`
 (`DotaTranslator.exe uninstall` in a Windows terminal), then delete the program and its settings folder.
 
 ## Translation engines
@@ -79,6 +84,15 @@ Type, press Enter, and the translation is on the clipboard: open Dota's chat and
 *Paste and send it in Dota* does that for you (with `xdotool` on Linux), only while Dota has the focus. It simulates
 key presses, so it is off by default.
 
+## Position and time
+
+Translations appear just above Dota's own chat. No Dota setting moves that chat, so its place is read from the
+stylesheet in Dota's data files and scaled to your screen. To place the overlay yourself, untick
+*Place it just above Dota's own chat* in the settings, then drag the sliders or type exact values.
+
+Lines stay as long as they do in Dota's chat: 7 seconds, or what you set `dota_hud_chat_fade_time` to in
+`autoexec.cfg` or the launch options. This too can be set by hand instead.
+
 ## Limits
 
 - The feed has no nicknames, so players are named by colour. In lobbies with bots the colour can be wrong.
@@ -96,7 +110,8 @@ the settings window. The Windows `.exe` has no console, so `translate` prints no
     packaging\build-windows.bat     # dist\DotaTranslator.exe, on Windows with Python 3.11+
 
 GitHub Actions does this for every push to `main`. To publish a release with both downloads attached, set
-`__version__` in `dota_translator/__init__.py`, commit, then:
+`__version__` in `dota_translator/__init__.py`, commit, push, then tag
+that same version. Installed copies will pick it up by themselves:
 
     git tag v0.1.0 && git push origin v0.1.0
 
