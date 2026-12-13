@@ -1,0 +1,85 @@
+name: Build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GTK
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1 xvfb dbus-x11
+      - run: /usr/bin/python3 -m unittest -v
+      - run: packaging/build-linux.sh
+      - name: The packaged program starts and quits
+        run: |
+          mkdir /tmp/try && tar -xzf dist/DotaTranslator-linux.tar.gz -C /tmp/try
+          cat > /tmp/try/run.sh <<'SH'
+          set -eu
+          /tmp/try/dota-translator/dota-translator --hidden & pid=$!
+          sleep 8
+          kill -0 $pid
+          /tmp/try/dota-translator/dota-translator
+          sleep 2
+          kill -0 $pid
+          /tmp/try/dota-translator/dota-translator quit
+          wait $pid
+          SH
+          XDG_CONFIG_HOME=/tmp/try/config timeout 60 xvfb-run -a dbus-run-session bash /tmp/try/run.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DotaTranslator-linux
+          path: dist/DotaTranslator-linux.tar.gz
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m unittest -v
+      - run: packaging\build-windows.bat
+        shell: cmd
+      - name: The built program starts and quits
+        shell: pwsh
+        run: |
+          $p = Start-Process dist\DotaTranslator.exe -ArgumentList '--hidden' -PassThru
+          Start-Sleep 15
+          if ($p.HasExited) { throw "exited with $($p.ExitCode)" }
+          Start-Process dist\DotaTranslator.exe -ArgumentList 'quit' -Wait
+          if (-not $p.WaitForExit(15000)) { throw "did not quit" }
+      - name: Pack
+        shell: pwsh
+        run: Compress-Archive dist\DotaTranslator.exe, README.md, LICENSE, THIRD_PARTY.md dist\DotaTranslator-windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DotaTranslator-windows
+          path: dist/DotaTranslator-windows.zip
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: cd dist && sha256sum DotaTranslator-* > SHA256SUMS.txt
+      - run: gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}

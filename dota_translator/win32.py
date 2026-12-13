@@ -1,0 +1,175 @@
+"""Every direct Windows API call the app makes. None of them opens Dota's process."""
+import ctypes
+import threading
+import time
+from ctypes import wintypes as w
+
+user32 = ctypes.WinDLL("user32", use_last_error=True)
+kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", w.WORD), ("wScan", w.WORD), ("dwFlags", w.DWORD), ("time", w.DWORD),
+                ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class MOUSEINPUT(ctypes.Structure):  # unused, but it sets the size Windows expects
+    _fields_ = [("dx", w.LONG), ("dy", w.LONG), ("mouseData", w.DWORD), ("dwFlags", w.DWORD), ("time", w.DWORD),
+                ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class _Union(ctypes.Union):
+    _fields_ = [("ki", KEYBDINPUT), ("mi", MOUSEINPUT)]
+
+
+class INPUT(ctypes.Structure):
+    _fields_ = [("type", w.DWORD), ("u", _Union)]
+
+
+def _declare(dll, name, result, *args):
+    fn = getattr(dll, name)
+    fn.restype, fn.argtypes = result, args
+
+
+_declare(user32, "GetForegroundWindow", w.HWND)
+_declare(user32, "SetForegroundWindow", w.BOOL, w.HWND)
+_declare(user32, "GetWindowTextW", ctypes.c_int, w.HWND, w.LPWSTR, ctypes.c_int)
+_declare(user32, "GetClassNameW", ctypes.c_int, w.HWND, w.LPWSTR, ctypes.c_int)
+_declare(user32, "GetAncestor", w.HWND, w.HWND, w.UINT)
+_declare(user32, "GetWindowLongPtrW", ctypes.c_ssize_t, w.HWND, ctypes.c_int)
+_declare(user32, "SetWindowLongPtrW", ctypes.c_ssize_t, w.HWND, ctypes.c_int, ctypes.c_ssize_t)
+_declare(user32, "SetWindowPos", w.BOOL, w.HWND, w.HWND, *[ctypes.c_int] * 4, w.UINT)
+_declare(user32, "RegisterHotKey", w.BOOL, w.HWND, ctypes.c_int, w.UINT, w.UINT)
+_declare(user32, "UnregisterHotKey", w.BOOL, w.HWND, ctypes.c_int)
+_declare(user32, "PeekMessageW", w.BOOL, ctypes.POINTER(w.MSG), w.HWND, w.UINT, w.UINT, w.UINT)
+_declare(user32, "GetAsyncKeyState", ctypes.c_short, ctypes.c_int)
+_declare(user32, "MapVirtualKeyW", w.UINT, w.UINT, w.UINT)
+_declare(user32, "SendInput", w.UINT, w.UINT, ctypes.POINTER(INPUT), ctypes.c_int)
+_declare(user32, "OpenClipboard", w.BOOL, w.HWND)
+_declare(user32, "EmptyClipboard", w.BOOL)
+_declare(user32, "CloseClipboard", w.BOOL)
+_declare(user32, "SetClipboardData", w.HANDLE, w.UINT, w.HANDLE)
+_declare(kernel32, "GlobalAlloc", w.HGLOBAL, w.UINT, ctypes.c_size_t)
+_declare(kernel32, "GlobalLock", w.LPVOID, w.HGLOBAL)
+_declare(kernel32, "GlobalUnlock", w.BOOL, w.HGLOBAL)
+_declare(kernel32, "GlobalFree", w.HGLOBAL, w.HGLOBAL)
+
+VK_SHIFT, VK_CONTROL, VK_MENU, VK_RETURN, VK_V = 0x10, 0x11, 0x12, 0x0D, 0x56
+
+
+def dpi_aware():
+    """Real pixels, so the overlay lands where it should on scaled screens."""
+    try:
+        ctypes.WinDLL("shcore").SetProcessDpiAwareness(2)
+    except (OSError, AttributeError):
+        user32.SetProcessDPIAware()
+
+
+def foreground() -> int | None:
+    return user32.GetForegroundWindow()
+
+
+def activate(hwnd: int | None):
+    if hwnd:
+        user32.SetForegroundWindow(hwnd)
+
+
+def dota_focused() -> bool:
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return False
+    title, cls = ctypes.create_unicode_buffer(64), ctypes.create_unicode_buffer(64)
+    user32.GetWindowTextW(hwnd, title, 64)
+    user32.GetClassNameW(hwnd, cls, 64)
+    return title.value == "Dota 2" and cls.value.startswith("SDL")
+
+
+def make_overlay(window, transparent: str):
+    """Transparent, always on top, invisible to the mouse, never focused, not in the task bar."""
+    window.attributes("-topmost", True, "-transparentcolor", transparent)
+    window.update_idletasks()
+    hwnd = user32.GetAncestor(window.winfo_id(), 2)  # GA_ROOT
+    style = user32.GetWindowLongPtrW(hwnd, -20)  # GWL_EXSTYLE
+    # LAYERED | TRANSPARENT | TOOLWINDOW | NOACTIVATE
+    user32.SetWindowLongPtrW(hwnd, -20, style | 0x80000 | 0x20 | 0x80 | 0x08000000)
+
+
+def raise_overlay(window):
+    """Back above a game that went topmost. SWP_NOSIZE | NOMOVE | NOACTIVATE."""
+    user32.SetWindowPos(user32.GetAncestor(window.winfo_id(), 2), -1, 0, 0, 0, 0, 0x13)
+
+
+def take_focus(window):
+    user32.SetForegroundWindow(user32.GetAncestor(window.winfo_id(), 2))
+
+
+def copy(text: str) -> bool:
+    data = text.encode("utf-16-le") + b"\0\0"
+    for _ in range(10):  # another program may hold it for a moment
+        if user32.OpenClipboard(None):
+            break
+        time.sleep(0.03)
+    else:
+        return False
+    try:
+        user32.EmptyClipboard()
+        handle = kernel32.GlobalAlloc(0x2, len(data))  # GMEM_MOVEABLE
+        if not handle:
+            return False
+        ctypes.memmove(kernel32.GlobalLock(handle), data, len(data))
+        kernel32.GlobalUnlock(handle)
+        if user32.SetClipboardData(13, handle):  # CF_UNICODETEXT; Windows owns the memory now
+            return True
+        kernel32.GlobalFree(handle)
+        return False
+    finally:
+        user32.CloseClipboard()
+
+
+def _press(*keys: int) -> bool:
+    """Keys down in order, then up in reverse."""
+    events = [(k, 0) for k in keys] + [(k, 2) for k in reversed(keys)]  # 2 = KEYEVENTF_KEYUP
+    inputs = (INPUT * len(events))()
+    for item, (key, flags) in zip(inputs, events):
+        item.type = 1
+        item.u.ki = KEYBDINPUT(key, user32.MapVirtualKeyW(key, 0), flags, 0, 0)
+    return user32.SendInput(len(events), inputs, ctypes.sizeof(INPUT)) == len(events)
+
+
+def press_keys(channel: str) -> bool:
+    """Open Dota's chat, paste, Enter. Re-checks the focus before each step."""
+    deadline = time.monotonic() + 1.5
+    while not dota_focused() or any(user32.GetAsyncKeyState(k) < 0 for k in
+                                    (VK_SHIFT, VK_CONTROL, VK_MENU, VK_RETURN)):
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.03)
+    for keys in ((VK_SHIFT, VK_RETURN) if channel == "all" else (VK_RETURN,), (VK_CONTROL, VK_V), (VK_RETURN,)):
+        if not dota_focused() or not _press(*keys):
+            return False
+        time.sleep(0.15)
+    return True
+
+
+class Hotkeys(threading.Thread):
+    """Ctrl+Enter (allies) and Ctrl+Shift+Enter (all), held only while Dota is in front."""
+
+    def __init__(self, enabled, on_press):
+        super().__init__(daemon=True)
+        self.enabled, self.on_press = enabled, on_press
+
+    def run(self):
+        held, message = False, w.MSG()
+        while True:
+            want = self.enabled() and dota_focused()
+            if want and not held:
+                # MOD_CONTROL 2, MOD_SHIFT 4, MOD_NOREPEAT 0x4000
+                user32.RegisterHotKey(None, 1, 0x4002, VK_RETURN)
+                user32.RegisterHotKey(None, 2, 0x4006, VK_RETURN)
+            elif held and not want:
+                user32.UnregisterHotKey(None, 1)
+                user32.UnregisterHotKey(None, 2)
+            held = want
+            while user32.PeekMessageW(ctypes.byref(message), None, 0x0312, 0x0312, 1):  # WM_HOTKEY
+                self.on_press("team" if message.wParam == 1 else "all")
+            time.sleep(0.05)

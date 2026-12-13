@@ -1,0 +1,115 @@
+"""The app without its windows: feed -> translation -> overlay, and replies back.
+
+A front end (gtk_app, win_app) gives it:
+    call(fn, *args)                    run fn on the UI thread, from any thread
+    overlay.line(...) / .remove(row) / .notice(text)
+    deliver(text, channel) -> str      put a reply in reach of the player; returns a notice, or ""
+"""
+import logging
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+
+from . import gsi
+from .translate import LANGUAGES, TranslationError, Translator, needs_translation, script_language
+
+log = logging.getLogger(__name__)
+SAMPLES = [("го рошан после драки", 0, "team"), ("tem uma ward aqui", 2, "team"),
+           ("他有BKB，别进去", 3, "team"), ("ты вообще играть умеешь?", 8, "all")]
+
+
+class Core:
+    def __init__(self, config, call, overlay, deliver):
+        self.config, self.call, self.overlay, self.deliver = config, call, overlay, deliver
+        self.translator = Translator(config)
+        self.pool = ThreadPoolExecutor(4)
+        self.server = None
+        self.problem = ""
+        self.last_lang = "ru"
+        self.sent: deque = deque(maxlen=20)
+
+    def connect(self, on_command=None):
+        config = self.config
+        try:
+            self.server = gsi.GSIServer(config["port"], config["token"],
+                                        lambda m: self.call(self.incoming, m), on_command)
+        except OSError as e:
+            self.problem = f"Cannot listen on port {config['port']}: {e.strerror}. Change \"port\" in config.json."
+            return
+        dota = gsi.find_dota(config["dota_dir"])
+        if not dota:
+            self.problem = 'Dota 2 was not found. Set "dota_dir" in config.json.'
+            return
+        try:
+            if gsi.install(dota, config["port"], config["token"]):
+                self.overlay.notice("Dota Translator is set up. Restart Dota 2 once if it is running.")
+        except OSError as e:
+            self.problem = f"Cannot write Dota's chat feed config: {e}"
+
+    def close(self):
+        if self.server:
+            self.server.stop()
+        self.pool.shutdown(wait=False, cancel_futures=True)
+
+    def status(self) -> str:
+        return self.problem or self.server.status()
+
+    def reply_language(self) -> str:
+        return self.last_lang if self.config["reply_lang"] == "auto" else self.config["reply_lang"]
+
+    def sample(self):
+        for text, player, channel in SAMPLES:
+            self.incoming(gsi.ChatMessage(text, player, channel))
+
+    # ---- their lines
+    def incoming(self, message):
+        text = message.text
+        if text in self.sent or not needs_translation(text):
+            return
+        # A foreign alphabet is shown at once. Latin text may be English: wait for the answer.
+        row = None
+        if script_language(text) not in (None, *self.config["known"]):
+            row = self.overlay.line(None, message.speaker, message.channel, text, pending=True)
+        self.pool.submit(self._translate, message, row)
+
+    def _translate(self, message, row):
+        try:
+            result, error = self.translator.translate(message.text, self.config["target"]), None
+        except TranslationError as e:
+            result, error = None, str(e)
+        except Exception as e:
+            log.exception("translation failed")
+            result, error = None, type(e).__name__
+        self.call(self._translated, message, row, result, error)
+
+    def _translated(self, message, row, result, error):
+        if error:
+            log.warning("not translated: %s", error)
+            self.overlay.line(row, message.speaker, message.channel, message.text)
+            self.problem = f"Last translation failed: {error}"
+            return
+        if self.problem.startswith("Last translation"):
+            self.problem = ""
+        lang, known = result.lang, self.config["known"]
+        if lang in LANGUAGES and lang != self.config["target"] and lang not in known:
+            self.last_lang = lang
+        if lang in known or result.text.casefold() == message.text.casefold():
+            if row is not None:
+                self.overlay.remove(row)
+            return
+        self.overlay.line(row, message.speaker, message.channel, result.text, message.text)
+
+    # ---- our lines
+    def reply(self, text, channel, lang):
+        self.pool.submit(self._reply, text, channel, lang)
+
+    def _reply(self, text, channel, lang):
+        try:
+            out = self.translator.translate(text, lang, remember=False).text
+            out = " ".join(out.split())  # a line break would send early
+            self.sent.append(out)
+            notice = self.deliver(out, channel)
+        except Exception as e:
+            log.warning("reply failed: %s", e)
+            notice = f"Not sent, translation failed: {e}"
+        if notice:
+            self.call(self.overlay.notice, notice)

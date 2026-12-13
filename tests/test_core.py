@@ -1,0 +1,287 @@
+import json
+import stat
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from unittest import mock
+
+from dota_translator import core, gsi, translate
+from dota_translator.config import Config
+
+
+def chat(text, time=10, player=3, channel=12):
+    return {"event_type": "chat_message", "game_time": time, "player_id": player,
+            "channel_type": channel, "message": text}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.config = Config(self.tmp / "config.json")
+
+
+class Feed(Base):
+    def test_each_event_once(self):
+        reader = gsi.ChatReader()
+        payload = {"map": {"matchid": "1"}, "events": [chat("го мид"), chat("gg", channel=11)]}
+        self.assertEqual([(m.text, m.channel) for m in reader.read(payload)], [("го мид", "team"), ("gg", "all")])
+        self.assertEqual(reader.read(payload), [])
+        payload["events"].append(chat("го мид", time=20))  # said again later
+        self.assertEqual(len(reader.read(payload)), 1)
+        payload["map"]["matchid"] = "2"
+        self.assertEqual(len(reader.read(payload)), 3)
+
+    def test_odd_payloads(self):
+        read = gsi.ChatReader().read
+        self.assertEqual(read({}), [])
+        self.assertEqual(read({"map": None, "events": None}), [])
+        self.assertEqual(read({"events": ["x", {"event_type": "tip"}, chat(None), chat("")]}), [])
+        self.assertEqual(read({"events": [chat("привет", player=None)]})[0].speaker[0], "Player")
+
+    def test_server_requires_token(self):
+        got, commands = [], []
+        server = gsi.GSIServer(0, "secret", got.append, commands.append)
+        self.addCleanup(server.stop)
+
+        def post(body):
+            request = urllib.request.Request(f"http://127.0.0.1:{server.port}/", json.dumps(body).encode())
+            try:
+                return urllib.request.urlopen(request, timeout=5).status
+            except urllib.error.HTTPError as e:
+                e.close()
+                return e.code
+        body = {"map": {"matchid": "1"}, "events": [chat("привет")]}
+        self.assertEqual(post(body), 403)
+        self.assertEqual(post({**body, "auth": {"token": "wrong"}}), 403)
+        self.assertEqual(post([]), 403)
+        self.assertEqual(got, [])
+        self.assertEqual(post({**body, "auth": {"token": "secret"}}), 200)
+        for _ in range(100):
+            if got:
+                break
+            threading.Event().wait(0.01)
+        self.assertEqual(got[0].text, "привет")
+        self.assertIn("In a match", server.status())
+        self.assertEqual(post({"command": "quit"}), 403)
+        self.assertEqual(post({"command": "demo", "auth": {"token": "secret"}}), 200)
+        self.assertEqual(commands, ["demo"])
+
+    def test_find_and_install(self):
+        library = self.tmp / "games"
+        dota = library / "steamapps/common/dota 2 beta/game/dota"
+        (dota / "cfg").mkdir(parents=True)
+        steam = self.tmp / ".local/share/Steam/steamapps"
+        steam.mkdir(parents=True)
+        escaped = str(library).replace("\\", "\\\\")  # as Steam writes it
+        (steam / "libraryfolders.vdf").write_text(f'"0" {{ "path"\t\t"{escaped}" }}')
+        with mock.patch.object(gsi, "steam_roots", return_value=[steam.parent]):
+            self.assertEqual(gsi.find_dota(), dota)
+        self.assertEqual(gsi.find_dota(str(library / "steamapps/common/dota 2 beta")), dota)
+        self.assertTrue(gsi.install(dota, 1, "t"))
+        self.assertFalse(gsi.install(dota, 1, "t"))
+        self.assertTrue(gsi.uninstall(dota))
+        self.assertFalse(gsi.uninstall(dota))
+
+
+class CoreFlow(Base):
+    """Lines in and replies out, with stand-in windows."""
+
+    def setUp(self):
+        super().setUp()
+        self.overlay = mock.Mock()
+        self.overlay.line.side_effect = lambda row, *a, **k: 7 if row is None else row
+        self.delivered = []
+        self.config.update(known=["en", "pl"])
+        self.core = core.Core(self.config, lambda fn, *a: fn(*a), self.overlay,
+                              lambda text, channel: self.delivered.append((text, channel)) or "copied")
+        self.core.pool = mock.Mock(submit=lambda fn, *a: fn(*a))
+
+    def say(self, text, out, lang):
+        with mock.patch.object(self.core.translator, "translate", return_value=translate.Translation(out, lang, "x")):
+            self.core.incoming(gsi.ChatMessage(text, 0, "team"))
+
+    def test_foreign_line_is_shown_then_replaced(self):
+        self.say("го мид", "go mid", "ru")
+        first, second = self.overlay.line.call_args_list
+        self.assertTrue(first.kwargs["pending"])
+        self.assertEqual(second.args[0], 7)
+        self.assertEqual(second.args[3:], ("go mid", "го мид"))
+
+    def test_known_languages_stay_out(self):
+        self.say("gdzie idziesz", "where are you going", "pl")
+        self.say("gg wp", "gg wp", "en")
+        self.overlay.line.assert_not_called()
+
+    def test_reply_follows_their_language_and_is_not_echoed(self):
+        self.say("tem ward", "there is a ward", "pt")
+        self.assertEqual(self.core.reply_language(), "pt")
+        with mock.patch.object(self.core.translator, "translate",
+                               return_value=translate.Translation("vamos\nmid", "en", "x")):
+            self.core.reply("go mid", "all", "pt")
+        self.assertEqual(self.delivered, [("vamos mid", "all")])
+        self.overlay.reset_mock()
+        self.say("vamos mid", "go mid", "pt")
+        self.overlay.line.assert_not_called()
+
+
+class Text(Base):
+    def test_skips_universal_lines(self):
+        for line in ("gg wp", "?", "123", "GG", "ss mid"):
+            self.assertFalse(translate.needs_translation(line), line)
+        for line in ("го мид", "tem ward", "他有BKB"):
+            self.assertTrue(translate.needs_translation(line), line)
+
+    def test_scripts(self):
+        for line, lang in (("иди мид", "ru"), ("зачекай її", "uk"), ("别进去", "zh"), ("hola", None)):
+            self.assertEqual(translate.script_language(line), lang)
+
+    def test_glossary_round_trip(self):
+        glossary = translate.Glossary()
+        text, terms = glossary.protect("го на мид", "ru")
+        self.assertNotIn("мид", text)
+        self.assertTrue(terms)
+        self.assertNotIn("{", glossary.restore(text, terms))
+        self.assertIsNone(glossary.restore("mark lost", terms))
+
+    def test_parse_reply(self):
+        self.assertEqual(translate.parse_reply('<think>{"text": "no"}</think>```json\n{"lang":"ru","text":"go"}\n```'),
+                         ("go", "ru"))
+        for bad in ("", "sure!", '{"lang":"ru"}', '{"text": ""}'):
+            with self.assertRaises(translate.TranslationError):
+                translate.parse_reply(bad)
+
+
+class Suggestions(unittest.TestCase):
+    def test_short_menu(self):
+        suggest = translate.suggest_models
+        ids = ["big-model", "gpt-6-luna", "x-mini", "minimax-m4", "gpt-image-mini", "a-flash:batch"]
+        self.assertEqual(suggest("openai", ids), ["gpt-6-luna", "x-mini"])
+        self.assertEqual(suggest("custom", ids), ["gpt-6-luna", "x-mini", "big-model", "minimax-m4"])
+        self.assertEqual(suggest("groq", ["big"]), ["big"])
+        self.assertEqual(len(suggest("groq", [f"m{i}-mini" for i in range(50)])), 10)
+        catalogue = ["openai/gpt-6-luna"] + [f"m{i}-mini" for i in range(200)]
+        self.assertEqual(suggest("openrouter", catalogue), ["openai/gpt-6-luna"])
+
+
+class Engines(Base):
+    """Against a real HTTP server standing in for the API."""
+
+    def setUp(self):
+        super().setUp()
+        self.calls, self.reject_extras, self.mandatory_reasoning, self.code = [], False, False, 200
+        test = self
+
+        class Api(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.answer(200, {"data": [{"id": "models/b"}, {"id": "a"}]})
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                test.calls.append((self.path, self.headers, body))
+                if test.code != 200:
+                    return self.answer(test.code, {"error": {"message": "bad key"}})
+                if test.mandatory_reasoning and body.get("reasoning") == {"effort": "none"}:
+                    return self.answer(400, {"error": {"message": "reasoning is mandatory"}})
+                if test.reject_extras and "response_format" in body:
+                    return self.answer(400, {"error": {"message": "unknown field"}})
+                text = '{"lang": "ru", "text": "lets rosh"}'
+                if self.path.endswith("/messages"):
+                    return self.answer(200, {"content": [{"type": "text", "text": text}]})
+                self.answer(200, {"choices": [{"message": {"content": text}}]})
+
+            def answer(self, code, data):
+                data = json.dumps(data).encode()
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Api)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.url = f"http://127.0.0.1:{server.server_port}/v1/"
+
+    def use(self, engine):
+        self.config["engine"] = engine
+        self.config.engine(engine).update(key="k", model="m", base_url=self.url)
+        return translate.Translator(self.config)
+
+    def test_openai_compatible(self):
+        translator = self.use("custom")
+        self.assertEqual(translator.translate("го рошан", "en"), translate.Translation("lets rosh", "ru", "custom"))
+        translator.translate("го рошан", "en")
+        self.assertEqual(len(self.calls), 1)  # cached
+        path, headers, _body = self.calls[0]
+        self.assertEqual((path, headers["Authorization"]), ("/v1/chat/completions", "Bearer k"))
+        self.assertEqual(translator.models("custom"), ["a", "b"])
+
+    def test_optional_parameters_dropped_once(self):
+        self.reject_extras = True
+        translator = self.use("openai")
+        translator.translate("раз", "en")
+        translator.translate("два", "en")
+        self.assertEqual(len(self.calls), 3)
+
+    def test_openrouter_keeps_thinking_short(self):
+        self.mandatory_reasoning = True
+        translator = self.use("openrouter")
+        translator.translate("раз", "en")
+        translator.translate("два", "en")
+        self.assertEqual([c[2]["reasoning"]["effort"] for c in self.calls], ["none", "low", "low"])
+
+    def test_anthropic(self):
+        self.assertEqual(self.use("anthropic").translate("го рошан", "en").text, "lets rosh")
+        path, headers, _body = self.calls[0]
+        self.assertEqual((path, headers["x-api-key"]), ("/v1/messages", "k"))
+
+    def test_fallback_is_optional_and_not_cached(self):
+        self.code = 401
+        translator = self.use("openai")
+        with mock.patch.object(translate, "_google", return_value=("g", "ru")) as google:
+            with self.assertLogs("dota_translator.translate", "WARNING"):
+                self.assertEqual(translator.translate("привет", "en").engine, "google")
+            self.config["google_fallback"] = False
+            with self.assertRaisesRegex(translate.TranslationError, "401: bad key"):
+                translator.translate("привет", "en")
+            self.assertEqual(google.call_count, 1)
+
+    def test_google_refusal_moves_to_mymemory(self):
+        refused = translate.TranslationError("HTTP 429")
+        with mock.patch.object(translate, "_google", side_effect=refused) as google, \
+                mock.patch.object(translate, "_mymemory", return_value=("hi", "ru")):
+            translator = translate.Translator(self.config)
+            with self.assertLogs("dota_translator.translate", "WARNING"):
+                self.assertEqual(translator.translate("привет", "en").text, "hi")
+            translator.translate("привет всем", "en")
+            self.assertEqual(google.call_count, 1)  # left alone for a while
+
+    def test_missing_key(self):
+        self.config["google_fallback"] = False
+        self.config["engine"] = "groq"
+        with self.assertRaisesRegex(translate.TranslationError, "no API key"):
+            translate.Translator(self.config).translate("привет", "en")
+
+
+class Settings(Base):
+    def test_saved_privately(self):
+        self.config.engine("groq")["key"] = "k"
+        self.config.save()
+        if sys.platform != "win32":  # there %APPDATA% itself is private to the user
+            self.assertEqual(stat.S_IMODE(self.config.path.stat().st_mode), 0o600)
+        again = Config(self.config.path)
+        self.assertEqual(again, self.config)
+
+
+if __name__ == "__main__":
+    unittest.main()

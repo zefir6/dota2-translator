@@ -1,0 +1,9 @@
+#!/usr/bin/python3
+# Uses the system Python on purpose: GTK and gtk-layer-shell come from the distribution.
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from dota_translator.app import main  # noqa: E402
+
+sys.exit(main())

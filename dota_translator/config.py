@@ -1,0 +1,74 @@
+"""Settings, stored as JSON readable only by the user (it can hold API keys)."""
+import copy
+import json
+import locale
+import os
+import secrets
+import sys
+from pathlib import Path
+
+if sys.platform == "win32":
+    CONFIG_DIR = Path(os.environ.get("APPDATA") or Path.home() / "AppData/Roaming") / "dota-translator"
+else:
+    CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "dota-translator"
+
+DEFAULTS = {
+    "target": "en",
+    "known": None,            # languages left alone; None = target + system language
+    "reply_lang": "auto",     # "auto" = whatever the others last typed in
+    "engine": "google",
+    "engines": {},            # engine id -> {"key", "model", "base_url"}
+    "google_fallback": True,
+    "port": 47920,
+    "token": "",
+    "dota_dir": "",
+    "send_mode": "clipboard", # or "keys"
+    "hotkeys": True,          # Windows only
+    "show_original": True,
+    "font_size": 16,
+    "x": 27,                  # % of the screen from the left
+    "y": 36,                  # % of the screen from the bottom
+    "duration": 14,
+    "max_lines": 6,
+}
+
+
+class Config(dict):
+    def __init__(self, path: Path | None = None):
+        super().__init__(copy.deepcopy(DEFAULTS))
+        self.path = path or CONFIG_DIR / "config.json"
+        try:
+            stored = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            stored = {}
+        self.update({k: v for k, v in stored.items() if k in DEFAULTS})
+        if self["known"] is None:
+            self["known"] = sorted({self["target"], system_language()})
+        if not self["token"]:
+            self["token"] = secrets.token_hex(16)
+            self.save()
+
+    def engine(self, engine_id: str) -> dict:
+        return self["engines"].setdefault(engine_id, {"key": "", "model": "", "base_url": ""})
+
+    def save(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        tmp.unlink(missing_ok=True)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(self, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, self.path)
+
+
+def system_language() -> str:
+    if sys.platform == "win32":
+        import ctypes
+        buffer = ctypes.create_unicode_buffer(85)
+        ctypes.windll.kernel32.GetUserDefaultLocaleName(buffer, 85)
+        code = buffer.value.split("-")[0].lower()  # "pl-PL"
+        return code if len(code) == 2 else "en"
+    name = os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") \
+        or locale.getlocale()[0] or "en"
+    code = name.split("_")[0].split(".")[0].lower()
+    return code if code.isalpha() and len(code) == 2 else "en"

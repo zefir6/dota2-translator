@@ -1,0 +1,112 @@
+# Dota Translator
+
+Live translation of Dota 2 chat for Linux and Windows, drawn over the game:
+
+    [Allies] Blue: Let's Roshan after the fight (го рошан после драки)
+
+Chat comes from **Game State Integration**, the feed Valve built into Dota for overlays. The app never
+reads the game's memory, injects code or sniffs traffic. Valve has not reviewed it; use it at your own risk.
+
+## Install
+
+Download the latest version from [Releases](https://github.com/zefir6/dota2-translator/releases).
+Test builds of every change are under [Actions](https://github.com/zefir6/dota2-translator/actions): open a run,
+then *Artifacts* (GitHub login needed).
+
+### Linux
+
+1. Install what it uses. Bazzite and other Fedora KDE systems usually have it all already.
+
+   | System | Command |
+   |---|---|
+   | Fedora | `sudo dnf install python3-gobject gtk3 gtk-layer-shell wl-clipboard xdotool` |
+   | Debian, Ubuntu | `sudo apt install python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1 wl-clipboard xdotool` |
+   | Arch | `sudo pacman -S python-gobject python-cairo gtk3 gtk-layer-shell wl-clipboard xdotool` |
+
+   Python 3.11 or newer is needed. On X11, use `xclip` instead of `wl-clipboard`.
+
+2. Unpack it where it will stay, and set it up:
+
+       mkdir -p ~/.local/opt
+       tar -xzf DotaTranslator-linux.tar.gz -C ~/.local/opt
+       ~/.local/opt/dota-translator/dota-translator install
+
+3. Restart Dota once, then start **Dota Translator** from the application menu.
+
+Made for KDE Plasma on Wayland, where the overlay shows above fullscreen windows too. If a panel covers Dota in
+Borderless Window mode, focus Dota, press Alt+F3 and choose More Actions > Fullscreen. Sway and Hyprland should
+work the same way; GNOME goes through X11. Those three are untested.
+
+### Windows
+
+1. Unpack `DotaTranslator-windows.zip` and run `DotaTranslator.exe`. It is not code-signed, so SmartScreen may
+   stop it: *More info*, then *Run anyway*.
+2. In Dota, set **Settings > Video > Display Mode** to **Borderless Window**. Exclusive fullscreen covers overlays.
+3. Restart Dota once.
+
+### First run
+
+Pick a translation engine in the settings window and press **Test translation**. **Show sample lines** helps place
+the overlay without a match. Closing the window leaves the app running; start it again to get the settings back,
+and use **Quit** at the bottom to stop it.
+
+### Update and remove
+
+To update, quit the app and unpack the new version over the old one. To remove it, run `dota-translator uninstall`
+(`DotaTranslator.exe uninstall` in a Windows terminal), then delete the program and its settings folder.
+
+## Translation engines
+
+Chosen in the settings window, each with its own key, model and server address:
+
+- **Remote APIs:** OpenAI, Gemini, Claude, Groq, OpenRouter, DeepSeek, Mistral.
+- **Custom / local:** any OpenAI-compatible server (llama-swap, llama.cpp, LM Studio, Ollama, vLLM).
+  The address ends in `/v1`.
+- **No key:** Google Translate's public endpoint with a Dota slang glossary, then MyMemory when Google
+  refuses. Google often does, and MyMemory allows about 5000 characters a day, so an API is better for regular use.
+
+If an API fails, the line goes to the no-key services. Untick that option to keep chat on your own server.
+
+## Replies
+
+On Windows, Ctrl+Enter (allies) and Ctrl+Shift+Enter (all) open the reply box while Dota is in front.
+On Linux, bind a key in System Settings > Keyboard > Shortcuts > Add New > Command:
+
+    /path/to/dota-translator reply          # allies
+    /path/to/dota-translator reply --all    # all chat
+
+Type, press Enter, and the translation is on the clipboard: open Dota's chat and press Ctrl+V.
+*Paste and send it in Dota* does that for you (with `xdotool` on Linux), only while Dota has the focus. It simulates
+key presses, so it is off by default.
+
+## Limits
+
+- The feed has no nicknames, so players are named by colour. In lobbies with bots the colour can be wrong.
+- Dota sends the feed about once a second; translation time comes on top.
+
+## Commands
+
+`install`, `uninstall`, `demo`, `translate "го мид"`, `reply [--all]`, `quit`, and `--hidden` to start without
+the settings window. The Windows `.exe` has no console, so `translate` prints nothing there.
+
+## Building
+
+    python3 -m unittest
+    packaging/build-linux.sh        # dist/DotaTranslator-linux.tar.gz
+    packaging\build-windows.bat     # dist\DotaTranslator.exe, on Windows with Python 3.11+
+
+GitHub Actions does this for every push to `main`. To publish a release with both downloads attached, set
+`__version__` in `dota_translator/__init__.py`, commit, then:
+
+    git tag v0.1.0 && git push origin v0.1.0
+
+## Files
+
+Settings and API keys are in `~/.config/dota-translator/config.json`, or `%APPDATA%\dota-translator` on Windows.
+The file is private to your user account, not encrypted.
+Chat is not stored.
+
+## License
+
+Free software under the [GNU General Public License](LICENSE), version 3 or later. The slang glossary comes from
+an MIT-licensed project, see [THIRD_PARTY.md](THIRD_PARTY.md). Not affiliated with Valve.

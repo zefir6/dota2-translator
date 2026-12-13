@@ -1,0 +1,419 @@
+"""Windows front end: Tk, which comes with Python."""
+import json
+import logging
+import queue
+import re
+import threading
+import time
+import tkinter as tk
+import urllib.request
+from tkinter import font as tkfont
+from tkinter import ttk
+
+from . import win32
+from .core import Core
+from .translate import ENGINES, LANGUAGES, suggest_models
+
+log = logging.getLogger(__name__)
+CLEAR = "#010101"  # drawn as a hole; near black, so the text outline blends into it
+TEXT, DIM, GOLD = "#f1efe8", "#b9b7b0", "#f0b44c"
+
+
+def split_words(text: str) -> list[str]:
+    """Pieces a line may break between: words, and each CJK character."""
+    return re.findall(r"[　-鿿豈-﫿＀-￯]|[^\s　-鿿豈-﫿＀-￯]+\s*|\s+",
+                      text)
+
+
+class Overlay:
+    def __init__(self, root, config):
+        self.config, self._rows, self._next = config, {}, 0
+        self.window = tk.Toplevel(root, bg=CLEAR)
+        self.window.overrideredirect(True)
+        self.canvas = tk.Canvas(self.window, bg=CLEAR, highlightthickness=0, borderwidth=0)
+        self.canvas.pack(fill="both", expand=True)
+        win32.make_overlay(self.window, CLEAR)
+        self.window.withdraw()
+        self.bold = tkfont.Font(root, family="Segoe UI", weight="bold")
+        self.italic = tkfont.Font(root, family="Segoe UI", weight="bold", slant="italic")
+        self.small = tkfont.Font(root, family="Segoe UI")
+        self._expire()
+
+    def line(self, row, speaker, channel, text, original="", pending=False) -> int:
+        name, colour = speaker
+        parts = [("[Allies] ", TEXT, self.bold)] if channel == "team" else []
+        parts += [(name, colour, self.bold), (": ", TEXT, self.bold), (text, TEXT, self.italic if pending else self.bold)]
+        if original and original != text and self.config["show_original"]:
+            parts.append((f" ({original})", DIM, self.small))
+        return self._put(row, parts)
+
+    def notice(self, text):
+        self._put(None, [(text, GOLD, self.bold)])
+
+    def _put(self, row, parts) -> int:
+        if row not in self._rows:
+            row, self._next = self._next, self._next + 1
+        self._rows[row] = (parts, time.monotonic() + self.config["duration"])
+        while len(self._rows) > self.config["max_lines"]:
+            del self._rows[min(self._rows)]
+        self.refresh()
+        return row
+
+    def remove(self, row):
+        if self._rows.pop(row, None):
+            self.refresh()
+
+    def _expire(self):
+        now = time.monotonic()
+        old = [r for r, (_parts, until) in self._rows.items() if until < now]
+        for row in old:
+            del self._rows[row]
+        if old:
+            self.refresh()
+        self.window.after(500, self._expire)
+
+    def refresh(self):
+        self.canvas.delete("all")
+        if not self._rows:
+            self.window.withdraw()
+            return
+        size = self.config["font_size"]
+        for face, points in ((self.bold, size), (self.italic, size), (self.small, round(size * 0.88))):
+            face.configure(size=points)
+        screen_w, screen_h = self.window.winfo_screenwidth(), self.window.winfo_screenheight()
+        left, bottom = screen_w * self.config["x"] // 100, screen_h * self.config["y"] // 100
+        width = screen_w * min(45, 100 - self.config["x"]) // 100
+        step, y = self.bold.metrics("linespace"), 2
+        for _row, (parts, _until) in sorted(self._rows.items()):
+            y = self._draw(parts, y, width, step) + 2
+        self.window.geometry(f"{width}x{y}+{left}+{screen_h - bottom - y}")
+        self.window.deiconify()
+        win32.raise_overlay(self.window)
+
+    def _draw(self, parts, y, width, step) -> int:
+        """One chat line, wrapped. Returns where the next one starts."""
+        x = 2
+        for text, colour, face in parts:
+            for word in split_words(text):
+                w = face.measure(word)
+                if x > 2 and x + face.measure(word.rstrip()) > width - 4:
+                    x, y = 2, y + step
+                    word = word.lstrip()
+                    w = face.measure(word)
+                base = y + self.bold.metrics("ascent") - face.metrics("ascent")
+                for dx, dy in ((-1, -1), (1, -1), (-1, 1), (1, 1), (0, 2)):
+                    self.canvas.create_text(x + dx, base + dy, text=word, font=face, fill="#000000", anchor="nw")
+                self.canvas.create_text(x, base, text=word, font=face, fill=colour, anchor="nw")
+                x += w
+        return y + step
+
+
+class ReplyBox:
+    """Enter sends, Escape cancels, Tab switches team/all, Up/Down changes the language."""
+
+    def __init__(self, root, config, on_send):
+        self.config, self.on_send = config, on_send
+        self.channel, self.lang, self.game = "team", "ru", None
+        self.window = tk.Toplevel(root, bg="#0a0d10", highlightthickness=1, highlightbackground=GOLD,
+                                  highlightcolor=GOLD, padx=10, pady=8)
+        self.window.overrideredirect(True)
+        self.window.attributes("-topmost", True)
+        self.window.withdraw()
+        self.title = tk.Label(self.window, bg="#0a0d10", fg=TEXT, anchor="w", font=("Segoe UI", 10))
+        self.title.pack(fill="x")
+        self.entry = tk.Entry(self.window, width=64, font=("Segoe UI", 12))
+        self.entry.pack(fill="x", pady=(6, 0))
+        for key, action in (("<Return>", self._send), ("<Escape>", lambda: self.close()), ("<Tab>", self._channel),
+                            ("<Up>", lambda: self._language(-1)), ("<Down>", lambda: self._language(1))):
+            self.entry.bind(key, lambda _event, a=action: a() or "break")
+
+    def open(self, channel, lang):
+        if self.window.state() == "withdrawn":
+            self.game = win32.foreground()
+        self.channel, self.lang = channel, lang
+        self.entry.delete(0, "end")
+        self._label()
+        x = self.window.winfo_screenwidth() * self.config["x"] // 100
+        y = self.window.winfo_screenheight() * (100 - max(0, self.config["y"] - 2)) // 100
+        self.window.geometry(f"+{x}+{y}")
+        self.window.deiconify()
+        self.window.lift()
+        self.window.update_idletasks()
+        win32.take_focus(self.window)
+        self.entry.focus_force()
+
+    def close(self):
+        self.window.withdraw()
+        win32.activate(self.game)
+
+    def _label(self):
+        where = "Allies" if self.channel == "team" else "All"
+        self.title.configure(text=f"To {where}, in {LANGUAGES.get(self.lang, self.lang)}"
+                                  "    Enter send · Tab team/all · ↑↓ language · Esc cancel")
+
+    def _channel(self):
+        self.channel = "all" if self.channel == "team" else "team"
+        self._label()
+
+    def _language(self, by):
+        codes = list(LANGUAGES)
+        self.lang = codes[((codes.index(self.lang) if self.lang in codes else 0) + by) % len(codes)]
+        self._label()
+
+    def _send(self):
+        text = self.entry.get().strip()[:200]
+        self.close()
+        if text:
+            self.on_send(text, self.channel, self.lang)
+
+
+class Settings:
+    def __init__(self, app):
+        self.app, self.core, self.config, self._loading, self._row = app, app.core, app.config, False, 0
+        self.window = tk.Toplevel(app.root)
+        self.window.title("Dota Translator")
+        self.window.resizable(False, False)
+        self.grid = ttk.Frame(self.window, padding=16)
+        self.grid.pack(fill="both", expand=True)
+        self.grid.columnconfigure(1, weight=1, minsize=360)
+
+        self.status = self._wide(ttk.Label(self.grid, wraplength=520))
+        self._heading("Translation")
+        self._combo("Translate into", "target", LANGUAGES)
+        self.known = self._entry("Languages I read", self._known_changed)
+        self.known.set(", ".join(self.config["known"]))
+        self._combo("Reply in", "reply_lang", {"auto": "Same language they last used", **LANGUAGES})
+        self._combo("Engine", "engine", {k: e.label for k, e in ENGINES.items()}, self._show_engine)
+        start = self._row
+        self.fields = {"base_url": self._entry("Server address", lambda: self._engine_changed("base_url")),
+                       "key": self._entry("API key", lambda: self._engine_changed("key"), show="•"),
+                       "model": tk.StringVar(self.window)}
+        box = ttk.Frame(self.grid)
+        self.model = ttk.Combobox(box, textvariable=self.fields["model"])
+        self.model.pack(side="left", fill="x", expand=True)
+        ttk.Button(box, text="List models", command=self._fetch_models).pack(side="left", padx=(6, 0))
+        self.fields["model"].trace_add("write", lambda *_: self._engine_changed("model"))
+        self._add("Model", box)
+        self.hint = self._wide(ttk.Label(self.grid, wraplength=520, foreground="#666666"))
+        self._check("If the engine fails, send the line to Google Translate instead", "google_fallback")
+        self.engine_rows = [child for child in self.grid.winfo_children()
+                            if start <= int(child.grid_info()["row"]) < self._row]
+        self._wide(ttk.Button(self.grid, text="Test translation", command=self._test))
+        self.result = self._wide(ttk.Label(self.grid, wraplength=520))
+
+        self._heading("Overlay")
+        self._scale("Distance from left (%)", "x", 0, 80)
+        self._scale("Height from bottom (%)", "y", 0, 90)
+        self._scale("Text size", "font_size", 10, 32)
+        self._scale("Seconds on screen", "duration", 4, 60)
+        self._check("Show the original next to the translation", "show_original")
+        self._wide(ttk.Button(self.grid, text="Show sample lines", command=self.core.sample))
+
+        self._heading("Replies")
+        self._check("Ctrl+Enter (allies) and Ctrl+Shift+Enter (all) open the reply box in Dota", "hotkeys")
+        self._combo("After translating", "send_mode", {
+            "clipboard": "Copy it, I paste it myself", "keys": "Paste and send it in Dota (presses keys)"})
+        self._wide(ttk.Button(self.grid, text="Quit Dota Translator", command=app.quit)).grid(sticky="e")
+        self._show_engine()
+        self._tick()
+
+    # ---- layout helpers
+    def _wide(self, widget):
+        widget.grid(row=self._row, column=0, columnspan=2, sticky="w", pady=3)
+        self._row += 1
+        return widget
+
+    def _heading(self, text):
+        self._wide(ttk.Label(self.grid, text=text, font=("Segoe UI", 10, "bold")))
+
+    def _add(self, text, widget):
+        ttk.Label(self.grid, text=text).grid(row=self._row, column=0, sticky="w", padx=(0, 12), pady=3)
+        widget.grid(row=self._row, column=1, sticky="ew", pady=3)
+        self._row += 1
+
+    def _entry(self, text, changed, show=""):
+        value = tk.StringVar(self.window)
+        self._add(text, ttk.Entry(self.grid, textvariable=value, show=show))
+        value.trace_add("write", lambda *_: changed())
+        return value
+
+    def _combo(self, text, field, choices, after=None):
+        codes = list(choices)
+        combo = ttk.Combobox(self.grid, values=list(choices.values()), state="readonly")
+        combo.current(codes.index(self.config[field]) if self.config[field] in codes else 0)
+
+        def changed(_event):
+            self._set(field, codes[combo.current()])
+            if after:
+                after()
+        combo.bind("<<ComboboxSelected>>", changed)
+        self._add(text, combo)
+
+    def _scale(self, text, field, low, high):
+        box = ttk.Frame(self.grid)
+        number = ttk.Label(box, width=4, text=self.config[field], anchor="e")
+
+        def changed(value):
+            value = round(float(value))
+            if value != self.config[field]:
+                number.configure(text=value)
+                self._set(field, value)
+                self.app.overlay.refresh()
+        ttk.Scale(box, from_=low, to=high, value=self.config[field], command=changed).pack(
+            side="left", fill="x", expand=True)
+        number.pack(side="left")
+        self._add(text, box)
+
+    def _check(self, text, field):
+        value = tk.BooleanVar(self.window, self.config[field])
+        button = ttk.Checkbutton(self.grid, text=text, variable=value, command=lambda: self._set(field, value.get()))
+        button.value = value  # Tk drops a variable nobody holds
+        self._wide(button)
+
+    # ---- behaviour
+    def _set(self, field, value):
+        self.config[field] = value
+        self.config.save()
+
+    def _known_changed(self):
+        codes = [c.strip().lower() for c in self.known.get().split(",")]
+        self._set("known", [c for c in codes if c in LANGUAGES])
+
+    def _tick(self):
+        if self.window.winfo_exists():
+            self.status.configure(text=self.core.status())
+            self.window.after(1000, self._tick)
+
+    def _show_engine(self):
+        engine_id = self.config["engine"]
+        engine, stored = ENGINES[engine_id], self.config.engine(engine_id)
+        self._loading = True
+        for field, value in self.fields.items():
+            value.set(stored[field])
+        self._loading = False
+        self.model.configure(values=engine.suggested)
+        hint = f"Empty address: {engine.base_url}"
+        if engine.model:
+            hint += f"\nEmpty model: {engine.model}"
+        if engine.suggested:
+            hint += "\nSuggested models: " + ", ".join(engine.suggested)
+        self.hint.configure(text=hint)
+        self.result.configure(text="")
+        for widget in self.engine_rows:
+            widget.grid_remove() if engine_id == "google" else widget.grid()
+
+    def _engine_changed(self, field):
+        if not self._loading:
+            self.config.engine(self.config["engine"])[field] = self.fields[field].get().strip()
+            self.config.save()
+
+    def _background(self, work, done):
+        self.result.configure(text="Working…")
+
+        def show(value, error):
+            if self.window.winfo_exists():
+                self.result.configure(text=f"Failed: {error}" if error else done(value))
+
+        def run():
+            try:
+                self.app.call(show, work(), None)
+            except Exception as e:
+                self.app.call(show, None, str(e) or type(e).__name__)
+        threading.Thread(target=run, daemon=True).start()
+
+    def _fetch_models(self):
+        engine_id = self.config["engine"]
+
+        def done(ids):
+            models = suggest_models(engine_id, ids)
+            if engine_id == self.config["engine"]:
+                self.model.configure(values=models)
+            return f"Showing {len(models)} of {len(ids)} models. You can type any other name."
+        self._background(lambda: self.core.translator.models(engine_id), done)
+
+    def _test(self):
+        engine_id, started = self.config["engine"], time.monotonic()
+        self._background(lambda: self.core.translator.test(engine_id), lambda r:
+                         f"го рошан после драки → {r.text}   ({time.monotonic() - started:.1f} s)")
+
+
+class App:
+    def __init__(self, config):
+        self.config, self._queue, self.settings = config, queue.SimpleQueue(), None
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.overlay = Overlay(self.root, config)
+        self.core = Core(config, self.call, self.overlay, self.deliver)
+        self.reply_box = ReplyBox(self.root, config, self.core.reply)
+        self.core.connect(lambda command: self.call(self.command, command))
+        win32.Hotkeys(lambda: self.config["hotkeys"], lambda channel: self.call(self.open_reply, channel)).start()
+        self._pump()
+
+    def call(self, fn, *args):
+        self._queue.put((fn, args))  # Tk may only be touched from its own thread
+
+    def _pump(self):
+        while True:
+            try:
+                fn, args = self._queue.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                fn(*args)
+            except Exception:
+                log.exception("in the window thread")
+        self.root.after(30, self._pump)
+
+    def command(self, command):
+        actions = {"reply": lambda: self.open_reply("team"), "reply-all": lambda: self.open_reply("all"),
+                   "demo": self.core.sample, "quit": self.quit, "settings": self.show_settings}
+        if command in actions:
+            actions[command]()
+
+    def open_reply(self, channel):
+        self.reply_box.open(channel, self.core.reply_language())
+
+    def show_settings(self):
+        if self.settings is None or not self.settings.window.winfo_exists():
+            self.settings = Settings(self)
+        self.settings.window.deiconify()
+        self.settings.window.lift()
+        self.settings.window.focus_force()
+
+    def deliver(self, text, channel):
+        if not win32.copy(text):
+            return f"Could not copy: {text}"
+        if self.config["send_mode"] == "keys":
+            if win32.press_keys(channel):
+                return ""
+            return f"Dota was not in front. Copied, paste with Ctrl+V: {text}"
+        return f"Copied, paste with Ctrl+V: {text}"
+
+    def quit(self):
+        self.core.close()
+        self.root.destroy()
+
+
+def tell_running(config, command) -> bool:
+    """Hand the command to a copy that is already running."""
+    body = json.dumps({"auth": {"token": config["token"]}, "command": command}).encode()
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(f"http://127.0.0.1:{config['port']}/", body, timeout=2):
+            return True
+    except OSError:
+        return False
+
+
+def run(config, argv) -> int:
+    command = next((c for c in ("reply", "demo", "quit") if c in argv), "settings")
+    if command == "reply" and "--all" in argv:
+        command = "reply-all"
+    if tell_running(config, command) or command == "quit":
+        return 0
+    win32.dpi_aware()
+    app = App(config)
+    if command != "settings" or "--hidden" not in argv:
+        app.call(app.command, command)
+    app.root.mainloop()
+    return 0
