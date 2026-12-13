@@ -18,14 +18,14 @@ def desktop_file() -> Path:
 
 
 def install(config) -> int:
+    if not WINDOWS:
+        install_menu_entry()
     dota = gsi.find_dota(config["dota_dir"])
     if not dota:
         print(f'Dota 2 was not found. Set "dota_dir" in {config.path}', file=sys.stderr)
         return 1
     changed = gsi.install(dota, config["port"], config["token"])
     print(f"Chat feed config: {dota / 'cfg/gamestate_integration' / gsi.CFG_NAME}")
-    if not WINDOWS:
-        install_menu_entry()
     if changed:
         print("Restart Dota 2 once so it picks up the feed.")
     return 0

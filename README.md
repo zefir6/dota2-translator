@@ -15,6 +15,19 @@ then *Artifacts* (GitHub login needed).
 
 ### Linux
 
+    curl -fsSL https://raw.githubusercontent.com/zefir6/dota2-translator/main/install.sh | bash
+
+Then restart Dota once and start **Dota Translator** from the application menu. The [script](install.sh) needs no
+root: it downloads the latest release, checks it against its checksum, and puts it in `~/.local/opt/dota-translator`
+with a menu entry and a `dota-translator` command in `~/.local/bin`. If something is missing, it tells you what to
+install. Running it again updates the app; adding `-s -- --uninstall` after `bash` removes it.
+
+Made for KDE Plasma on Wayland, where the overlay shows above fullscreen windows too. If a panel covers Dota in
+Borderless Window mode, focus Dota, press Alt+F3 and choose More Actions > Fullscreen. Sway and Hyprland should
+work the same way; GNOME goes through X11. Those three are untested.
+
+#### By hand
+
 1. Install what it uses. Bazzite and other Fedora KDE systems usually have it all already.
 
    | System | Command |
@@ -32,10 +45,6 @@ then *Artifacts* (GitHub login needed).
        ~/.local/opt/dota-translator/dota-translator install
 
 3. Restart Dota once, then start **Dota Translator** from the application menu.
-
-Made for KDE Plasma on Wayland, where the overlay shows above fullscreen windows too. If a panel covers Dota in
-Borderless Window mode, focus Dota, press Alt+F3 and choose More Actions > Fullscreen. Sway and Hyprland should
-work the same way; GNOME goes through X11. Those three are untested.
 
 ### Windows
 
