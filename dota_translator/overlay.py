@@ -201,7 +201,8 @@ class Overlay:
             label.set_markup(sized(markup, self.config["font_size"]))
         x, y, width = hud.overlay_place(self.config, self.chat, *_screen_size())
         _place(self.window, x, y)
-        self.box.set_size_request(width, -1)  # fixed, or wrapping labels collapse to a column
+        for box in (self.box, self.past):
+            box.set_size_request(width, -1)  # fixed, or wrapping labels collapse to a column
         self.window.show()
         self.window.resize(width, 1)  # as low as the text allows
 
