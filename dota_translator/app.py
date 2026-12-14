@@ -44,7 +44,7 @@ Comment=Live Dota 2 chat translation
 Exec={command}
 Icon=preferences-desktop-locale
 Categories=Game;Utility;
-Actions=reply;reply-all;quit;
+Actions=reply;reply-all;history;quit;
 
 [Desktop Action reply]
 Name=Reply to allies
@@ -53,6 +53,10 @@ Exec={command} reply
 [Desktop Action reply-all]
 Name=Reply to all
 Exec={command} reply --all
+
+[Desktop Action history]
+Name=Show recent translations
+Exec={command} history
 
 [Desktop Action quit]
 Name=Quit
@@ -87,6 +91,7 @@ def main(argv=None) -> int:
     sub.add_parser("quit", help="stop the running app")
     reply = sub.add_parser("reply", help="open the reply box (bind this to a shortcut)")
     reply.add_argument("--all", action="store_true", help="to all chat instead of allies")
+    sub.add_parser("history", help="show or hide recent translations (bind this to a shortcut)")
     text = sub.add_parser("translate", help="translate one line in the terminal")
     text.add_argument("text", nargs="+")
     argv = sys.argv[1:] if argv is None else argv

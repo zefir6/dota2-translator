@@ -7,6 +7,7 @@ A front end (gtk_app, win_app) gives it:
 """
 import logging
 import threading
+import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -34,6 +35,8 @@ class Core:
         self.translation_problem = ""  # the last line was not translated, or not by the chosen engine
         self.last_lang = "ru"
         self.sent: deque = deque(maxlen=20)
+        # What was shown, for the history panel: (time, speaker or None for ours, channel, text, note)
+        self.history: deque = deque(maxlen=50)
 
     def connect(self, on_command=None):
         config = self.config
@@ -125,6 +128,7 @@ class Core:
         if error:
             log.warning("not translated: %s", error)
             self.overlay.line(row, message.speaker, message.channel, message.text)
+            self.history.append((time.time(), message.speaker, message.channel, message.text, ""))
             self.translation_problem = f"Last translation failed: {error}"
             return
         self.translation_problem = ""
@@ -137,7 +141,20 @@ class Core:
             if row is not None:
                 self.overlay.remove(row)
             return
-        self.overlay.line(row, message.speaker, message.channel, result.text, self.note(message.text, lang))
+        note = self.note(message.text, lang)
+        self.overlay.line(row, message.speaker, message.channel, result.text, note)
+        self.history.append((time.time(), message.speaker, message.channel, result.text, note))
+
+    HISTORY_SHOWN = 15
+
+    def toggle_history(self):
+        """Show the last lines again on the overlay, or go back to the live ones."""
+        if self.overlay.showing_history:
+            self.overlay.hide_history()
+        elif self.history:
+            self.overlay.history(list(self.history)[-self.HISTORY_SHOWN:])
+        else:
+            self.overlay.notice("No translated messages yet.")
 
     def note(self, original: str, lang: str) -> str:
         """What goes in brackets after a translation: "Russian: го мид"."""
@@ -156,6 +173,7 @@ class Core:
             out = self.translator.translate(text, lang, remember=False).text
             out = " ".join(out.split())  # a line break would send early
             self.sent.append(out)
+            self.call(self.history.append, (time.time(), None, channel, out, text))
             notice = self.deliver(out, channel)
         except Exception as e:
             log.warning("reply failed: %s", e)

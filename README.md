@@ -114,10 +114,20 @@ On Linux, bind a key in System Settings > Keyboard > Shortcuts > Add New > Comma
 
     /path/to/dota-translator reply          # allies
     /path/to/dota-translator reply --all    # all chat
+    /path/to/dota-translator history        # recent translations, see below
 
 Type, press Enter, and the translation is on the clipboard: open Dota's chat and press Ctrl+V.
 *Paste and send it in Dota* does that for you (with `xdotool` on Linux), only while Dota has the focus. It simulates
 key presses, so it is off by default.
+
+## Recent translations
+
+Missed a line in a fight? Ctrl+Shift+H on Windows (or `dota-translator history` bound to a key on Linux) shows the
+last 15 translated lines again, with the time and your own translated replies, in place of the live ones. The same
+key hides them, or they go after 20 seconds. Dota keeps the focus.
+
+On Windows all three shortcuts can be changed on the *Replies* tab: click a box and press the keys. They need Ctrl,
+Alt or Shift, or an F key, so they never get in the way of typing; the app holds them only while Dota is in front.
 
 ## Position and time
 
@@ -136,7 +146,7 @@ launch options. This too can be set by hand instead.
 
 ## Commands
 
-`install`, `uninstall`, `demo`, `translate "го мид"`, `reply [--all]`, `quit`, and `--hidden` to start without
+`install`, `uninstall`, `demo`, `translate "го мид"`, `reply [--all]`, `history`, `quit`, and `--hidden` to start without
 the settings window. The Windows `.exe` has no console, so `translate` prints nothing there.
 
 ## Building

@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
 
-from dota_translator import core, gsi, hud, translate
+from dota_translator import core, gsi, hud, shortcuts, translate
 from dota_translator.config import Config
 
 
@@ -138,6 +138,31 @@ class CoreFlow(Base):
         self.overlay.reset_mock()
         self.say("vamos mid", "go mid", "pt")
         self.overlay.line.assert_not_called()
+
+    def test_history_keeps_their_lines_and_ours(self):
+        self.say("го мид", "go mid", "ru")
+        self.say("gg wp", "gg wp", "en")  # not translated, so not kept
+        with mock.patch.object(self.core.translator, "translate",
+                               return_value=translate.Translation("иду", "en", "x")):
+            self.core.reply("coming", "team", "ru")
+        (_t1, speaker, channel, text, note), (_t2, ours, our_channel, sent, typed) = self.core.history
+        self.assertEqual((channel, text, note), ("team", "go mid", "Russian: го мид"))
+        self.assertIsNotNone(speaker)
+        self.assertEqual((ours, our_channel, sent, typed), (None, "team", "иду", "coming"))
+
+    def test_history_toggles(self):
+        self.overlay.showing_history = False
+        self.core.toggle_history()
+        self.overlay.notice.assert_called_once_with("No translated messages yet.")
+        for n in range(20):
+            self.say(f"привет {n}", f"hi {n}", "ru")
+        self.core.toggle_history()
+        shown = self.overlay.history.call_args.args[0]
+        self.assertEqual(len(shown), core.Core.HISTORY_SHOWN)
+        self.assertEqual(shown[-1][3], "hi 19")
+        self.overlay.showing_history = True
+        self.core.toggle_history()
+        self.overlay.hide_history.assert_called_once()
 
     def test_status_says_when_google_stands_in(self):
         self.core.server = mock.Mock(status=lambda: "listening")
@@ -444,6 +469,23 @@ class Settings(Base):
             self.assertEqual(stat.S_IMODE(self.config.path.stat().st_mode), 0o600)
         again = Config(self.config.path)
         self.assertEqual(again, self.config)
+
+
+class Shortcuts(Base):
+    def test_parse(self):
+        self.assertEqual(shortcuts.parse("Ctrl+Shift+H"), (0x4006, 0x48))
+        self.assertEqual(shortcuts.parse("ctrl+return"), (0x4002, 0x0D))
+        self.assertEqual(shortcuts.parse("F5"), (0x4000, 0x74))
+        self.assertEqual(shortcuts.normalize("shift + ctrl + pgdn"), "Ctrl+Shift+PgDn")
+        for bad in ("H", "Shift+", "Ctrl+Foo", "Ctrl+Ctrl+A", "Hyper+A", "", "Ctrl++"):
+            self.assertIsNone(shortcuts.parse(bad), bad)
+
+    def test_defaults_fill_in_old_settings(self):
+        self.assertEqual(self.config["shortcuts"], shortcuts.DEFAULTS)
+        self.config["shortcuts"] = {"history": "alt+h", "reply": "nonsense"}
+        self.config.save()
+        stored = Config(self.config.path)["shortcuts"]
+        self.assertEqual(stored, {**shortcuts.DEFAULTS, "history": "Alt+H"})
 
 
 if __name__ == "__main__":

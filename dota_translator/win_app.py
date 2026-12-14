@@ -8,16 +8,18 @@ import time
 import tkinter as tk
 import webbrowser
 import urllib.request
+from datetime import datetime
 from tkinter import font as tkfont
 from tkinter import ttk
 
-from . import hud, local, update, win32
+from . import hud, local, shortcuts, update, win32
 from .core import Core
 from .translate import ENGINES, LANGUAGES, clean_key, find_local_servers, no_models_help, wrong_key
 
 log = logging.getLogger(__name__)
 CLEAR = "#010101"  # drawn as a hole; near black, so the text outline blends into it
 TEXT, DIM, GOLD = "#f1efe8", "#b9b7b0", "#f0b44c"
+HISTORY_SECONDS = 20  # the history panel hides itself after this
 
 
 def split_words(text: str) -> list[str]:
@@ -29,6 +31,7 @@ def split_words(text: str) -> list[str]:
 class Overlay:
     def __init__(self, root, config):
         self.config, self._rows, self._next, self.chat = config, {}, 0, hud.ChatBox()
+        self._history, self._history_until = [], 0.0  # while shown, the history takes the live lines' place
         self.window = tk.Toplevel(root, bg=CLEAR)
         self.window.overrideredirect(True)
         self.canvas = tk.Canvas(self.window, bg=CLEAR, highlightthickness=0, borderwidth=0)
@@ -51,6 +54,32 @@ class Overlay:
     def notice(self, text):
         self._put(None, [(text, GOLD, self.bold)])
 
+    @property
+    def showing_history(self) -> bool:
+        return self._history_until > 0
+
+    def history(self, entries):
+        """Lines shown earlier, oldest first: (time, speaker or None for ours, channel, text, note)."""
+        key = self.config["shortcuts"]["history"]
+        self._history = [[("Recent translations", GOLD, self.bold), (f"   {key} hides them", DIM, self.small)]]
+        for when, speaker, channel, text, note in entries:
+            parts = [(f"{datetime.fromtimestamp(when):%H:%M} ", DIM, self.small)]
+            if speaker is None:
+                parts.append((f"[You to {'Allies' if channel == 'team' else 'All'}]", GOLD, self.bold))
+            else:
+                parts += [("[Allies] ", TEXT, self.bold)] if channel == "team" else []
+                parts.append((speaker[0], speaker[1], self.bold))
+            parts.append((f": {text}", TEXT, self.bold))
+            if note:
+                parts.append((f" ({note})", DIM, self.small))
+            self._history.append(parts)
+        self._history_until = time.monotonic() + HISTORY_SECONDS
+        self.refresh()
+
+    def hide_history(self):
+        self._history_until = 0.0
+        self.refresh()
+
     def _put(self, row, parts) -> int:
         if row not in self._rows:
             row, self._next = self._next, self._next + 1
@@ -69,20 +98,25 @@ class Overlay:
         old = [r for r, (_parts, until) in self._rows.items() if until < now]
         for row in old:
             del self._rows[row]
+        if self._history_until and self._history_until < now:
+            self._history_until = 0.0
+            old = True
         if old:
             self.refresh()
         self.window.after(500, self._expire)
 
     def refresh(self):
         self.canvas.delete("all")
-        if not self._rows:
+        lines = self._history if self.showing_history else [parts for _row, (parts, _until) in
+                                                            sorted(self._rows.items())]
+        if not lines:
             self.window.withdraw()
             return
         self.resize_fonts()
         screen_w, screen_h = self.window.winfo_screenwidth(), self.window.winfo_screenheight()
         left, bottom, width = hud.overlay_place(self.config, self.chat, screen_w, screen_h)
         step, y = self.bold.metrics("linespace"), 2
-        for _row, (parts, _until) in sorted(self._rows.items()):
+        for parts in lines:
             y = self.draw(self.canvas, parts, y, width, step) + 2
         self.window.geometry(f"{width}x{y}+{left}+{screen_h - bottom - y}")
         self.window.deiconify()
@@ -253,7 +287,11 @@ class Settings:
         self._wide(ttk.Button(self.grid, text="Show sample lines", command=self.core.sample))
 
         self._page("Replies")
-        self._check("Ctrl+Enter (allies) and Ctrl+Shift+Enter (all) open the reply box in Dota", "hotkeys")
+        self._check("Use these shortcuts while Dota is in front", "hotkeys")
+        self.shortcut_fields = {action: self._shortcut(label, action) for action, label in shortcuts.LABELS.items()}
+        self._wide(ttk.Button(self.grid, text="Default shortcuts", command=self._default_shortcuts))
+        self.shortcut_note = self._wide(ttk.Label(self.grid, wraplength=520, foreground="#666666",
+                                                  text="Click a box, then press the keys. Esc keeps the old one."))
         self._combo("After translating", "send_mode", {
             "clipboard": "Copy it, I paste it myself", "keys": "Paste and send it in Dota (presses keys)"})
 
@@ -346,6 +384,47 @@ class Settings:
         overlay.draw(self.preview, [("Blue", "#3375FF", overlay.bold), (": go rosh after the fight", TEXT, overlay.bold),
                                     (" (Russian: го рошан)", DIM, overlay.small)], (84 - step) // 2, 10000, step)
 
+    def _shortcut(self, text, action):
+        """A box that takes the next key combination pressed in it."""
+        value = tk.StringVar(self.window, self.config["shortcuts"][action])
+        box = ttk.Entry(self.grid, textvariable=value, state="readonly")
+        box.bind("<FocusIn>", lambda _event: value.set("Press keys…"))
+        box.bind("<FocusOut>", lambda _event: value.set(self.config["shortcuts"][action]))
+        box.bind("<KeyPress>", lambda event: self._shortcut_pressed(event, action, value) or "break")
+        self._add(text, box)
+        return value
+
+    def _shortcut_pressed(self, event, action, value):
+        if event.keysym == "Escape":
+            self.window.focus_set()  # FocusOut puts the stored one back
+            return
+        # Tk on Windows: Shift 0x1, Control 0x4, Alt 0x20000; keycode is the Windows key code
+        mods = [name for name, bit in (("Ctrl", 0x4), ("Alt", 0x20000), ("Shift", 0x1)) if event.state & bit]
+        key = shortcuts.BY_CODE.get(event.keycode) or shortcuts.key_name(event.keysym)
+        if key is None:  # a modifier alone so far, or a key that cannot be used
+            value.set("+".join(mods + ["…"]))
+            return
+        text = shortcuts.normalize("+".join(mods + [key]))
+        if not text:
+            self.shortcut_note.configure(text=f"{'+'.join(mods + [key])} would get in the way of typing. "
+                                              "Hold Ctrl, Alt or Shift too, or use an F key.")
+            return
+        taken = [shortcuts.LABELS[a] for a, t in self.config["shortcuts"].items() if a != action and t == text]
+        if taken:
+            self.shortcut_note.configure(text=f"{text} is already used for: {taken[0]}.")
+            return
+        self.config["shortcuts"] = {**self.config["shortcuts"], action: text}
+        self.config.save()
+        self.shortcut_note.configure(text=f"{shortcuts.LABELS[action]}: {text}.")
+        self.window.focus_set()
+
+    def _default_shortcuts(self):
+        self.config["shortcuts"] = dict(shortcuts.DEFAULTS)
+        self.config.save()
+        for action, value in self.shortcut_fields.items():
+            value.set(self.config["shortcuts"][action])
+        self.shortcut_note.configure(text="Back to the default shortcuts.")
+
     def _check(self, text, field, after=None):
         value = tk.BooleanVar(self.window, self.config[field])
 
@@ -369,6 +448,10 @@ class Settings:
     def _tick(self):
         if self.window.winfo_exists():
             self.status.configure(text=self.core.status())
+            taken = self.app.hotkeys.failed
+            if taken and self.config["hotkeys"]:
+                self.status.configure(text=f"Another program holds {', '.join(taken)}. Choose other keys on the "
+                                           "Replies tab.")
             model = self.core.local
             if self.config["engine"] == "local" and model.detected:
                 label, enabled = local.action(model)
@@ -534,7 +617,9 @@ class App:
         self.reply_box = ReplyBox(self.root, config, self.overlay, self.core.reply)
         self.core.connect(lambda command: self.call(self.command, command))
         self.core.watch_updates()
-        win32.Hotkeys(lambda: self.config["hotkeys"], lambda channel: self.call(self.open_reply, channel)).start()
+        self.hotkeys = win32.Hotkeys(lambda: self.config["hotkeys"], lambda: dict(self.config["shortcuts"]),
+                                     lambda action: self.call(self.command, action.replace("_", "-")))
+        self.hotkeys.start()
         self._pump()
 
     def call(self, fn, *args):
@@ -554,7 +639,7 @@ class App:
 
     def command(self, command):
         actions = {"reply": lambda: self.open_reply("team"), "reply-all": lambda: self.open_reply("all"),
-                   "demo": self.core.sample, "quit": self.quit, "settings": self.show_settings}
+                   "history": self.core.toggle_history, "demo": self.core.sample, "quit": self.quit, "settings": self.show_settings}
         if command in actions:
             actions[command]()
 
@@ -598,7 +683,7 @@ def tell_running(config, command) -> bool:
 
 
 def run(config, argv) -> int:
-    command = next((c for c in ("reply", "demo", "quit") if c in argv), "settings")
+    command = next((c for c in ("reply", "history", "demo", "quit") if c in argv), "settings")
     if command == "reply" and "--all" in argv:
         command = "reply-all"
     if tell_running(config, command) or command == "quit":
