@@ -47,6 +47,10 @@ class Engine:
 
 
 ENGINES = {
+    "local": Engine("This PC: download a model (free, private)", kind="local", needs_key=False,
+                    key_url="https://ai.google.dev/gemma/terms",
+                    note="Downloads llama.cpp and Google's Gemma model once, then translates on this PC: nothing "
+                         "leaves it. The app picks a model that leaves Dota the graphics memory it needs."),
     "google": Engine("Google Translate / MyMemory (free, no key)", kind="google", needs_key=False,
                      note="Works without a key, but Google often refuses and MyMemory allows about 5000 characters "
                           "a day. An API engine is better for regular use; Gemini and Groq have free tiers."),
@@ -202,7 +206,9 @@ def wrong_key(engine_id: str, key: str) -> str:
 def explain(error: TranslationError, engine_id: str, base: str = "", model: str = "") -> TranslationError:
     """The same error, saying what to do about it. The server's own words stay at the end."""
     name, code, local = ENGINES[engine_id].name, error.code, engine_id == "custom"
-    if code == "refused":
+    if engine_id == "local" and code in ("refused", "timeout"):
+        text = "The model on this PC stopped answering. Start it again in the settings."
+    elif code == "refused":
         text = (f"Nothing answers at {base}. Start your local server (Ollama, LM Studio…), or check the address."
                 if local else f"Cannot reach {name}. Check the internet connection.")
     elif code == "timeout":
@@ -371,8 +377,9 @@ def parse_reply(raw: str) -> tuple[str, str]:
 
 
 class Translator:
-    def __init__(self, config):
+    def __init__(self, config, local=None):
         self.config = config
+        self.local = local  # a local.LocalModel, for the "local" engine
         self.glossary = Glossary()
         self._cache: OrderedDict = OrderedDict()
         self._context: deque = deque(maxlen=6)
@@ -422,8 +429,9 @@ class Translator:
         """What the Connect button does: find the server, choose a model if none is set, translate one line.
         Changes no settings: the caller stores what it returns."""
         started = time.monotonic()
-        if ENGINES[engine_id].kind == "google":
-            return Connected("", "", [], self.test(engine_id), time.monotonic() - started)
+        if ENGINES[engine_id].kind in ("google", "local"):
+            model = self.local.chosen()[0] or "" if engine_id == "local" and self.local else ""
+            return Connected(model, "", [], self.test(engine_id), time.monotonic() - started)
         engine, stored = ENGINES[engine_id], self.config.engine(engine_id)
         base = (stored["base_url"] or engine.base_url).rstrip("/")
         warning = wrong_key(engine_id, clean_key(stored["key"]))
@@ -487,6 +495,10 @@ class Translator:
 
     def _endpoint(self, engine_id, override=None):
         engine, stored = ENGINES[engine_id], {**self.config.engine(engine_id), **(override or {})}
+        if engine.kind == "local":
+            if not self.local:
+                raise TranslationError("The model on this PC runs only inside the app.")
+            return engine, self.local.wait_ready(), {}, self.local.chosen()[0] or "local"
         base = (stored["base_url"] or engine.base_url).rstrip("/")
         key = clean_key(stored["key"])
         if not base.startswith(("http://", "https://")):
@@ -533,7 +545,7 @@ class Translator:
             raise explain(e, engine_id, base, model) from e
 
     def _call(self, engine_id, engine, base, headers, model, system, user):
-        timeout = 60 if engine_id == "custom" else 12  # a local server may have to load the model first
+        timeout = 60 if engine_id in ("custom", "local") else 12  # a local server may have to load the model first
         if engine.kind == "anthropic":
             data = _request(f"{base}/messages", headers, {
                 "model": model, "max_tokens": 1024, "system": system,
@@ -542,7 +554,7 @@ class Translator:
 
         body = {"model": model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
         extra = {"response_format": {"type": "json_object"}}
-        if engine_id == "custom":
+        if engine_id in ("custom", "local"):
             extra["chat_template_kwargs"] = {"enable_thinking": False}  # llama.cpp, vLLM
         elif engine_id != "openrouter" and re.search(r"gpt-[5-9]|gpt-oss|^o\d|gemini", model):
             extra["reasoning_effort"] = "low"

@@ -7,10 +7,13 @@ import secrets
 import sys
 from pathlib import Path
 
+# DATA_DIR holds the downloaded model and its runtime: gigabytes, so not in the roaming profile
 if sys.platform == "win32":
     CONFIG_DIR = Path(os.environ.get("APPDATA") or Path.home() / "AppData/Roaming") / "dota-translator"
+    DATA_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local") / "dota-translator"
 else:
     CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "dota-translator"
+    DATA_DIR = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "dota-translator"
 
 DEFAULTS = {
     "target": "en",
@@ -18,6 +21,7 @@ DEFAULTS = {
     "reply_lang": "auto",     # "auto" = whatever the others last typed in
     "engine": "google",
     "engines": {},            # engine id -> {"key", "model", "base_url"}
+    "local": {},              # the model run on this PC: {"model", "device": "auto" | "gpu" | "cpu"}
     "google_fallback": True,
     "auto_update": True,
     "port": 47920,

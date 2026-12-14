@@ -1,12 +1,13 @@
 """Command line. Picks the front end for this system."""
 import argparse
 import logging
+import shutil
 import sys
 import time
 from pathlib import Path
 
 from . import __version__, gsi
-from .config import Config
+from .config import DATA_DIR, Config
 from .translate import TranslationError, Translator
 
 APP_ID = "io.github.dota_translator"
@@ -66,7 +67,12 @@ def uninstall(config) -> int:
         gsi.uninstall(dota)
     if not WINDOWS:
         desktop_file().unlink(missing_ok=True)
-    print(f"Removed the feed config. Settings are still in {config.path.parent}")
+    print("Removed the feed config.")
+    if DATA_DIR.exists():
+        size = sum(f.stat().st_size for f in DATA_DIR.rglob("*") if f.is_file())
+        shutil.rmtree(DATA_DIR, ignore_errors=True)
+        print(f"Removed the downloaded model and llama.cpp ({size / (1 << 30):.1f} GB) from {DATA_DIR}")
+    print(f"Settings are still in {config.path.parent}")
     return 0
 
 
@@ -95,11 +101,19 @@ def main(argv=None) -> int:
         return uninstall(config)
     if args.command == "translate":
         started = time.monotonic()
+        model = None
+        if config["engine"] == "local":
+            from .local import LocalModel
+            model = LocalModel(config)
+            model.start()
         try:
-            result = Translator(config).translate(" ".join(args.text), config["target"])
+            result = Translator(config, model).translate(" ".join(args.text), config["target"])
         except TranslationError as e:
             print(f"Failed: {e}", file=sys.stderr)
             return 1
+        finally:
+            if model:
+                model.stop()
         print(f"{result.text}\n[{result.lang}, {result.engine}, {time.monotonic() - started:.1f}s]")
         return 0
     if WINDOWS:
