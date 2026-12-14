@@ -489,6 +489,12 @@ class KdeShortcuts(unittest.TestCase):
             "\n[services][org.kde.konsole.desktop]\nreply=Ctrl+K\n"),
             {"reply": ["Ctrl+Return", "Meta+R"], "history": ["Ctrl+Shift+H"]})
 
+    def test_defaults_until_changed_or_cleared(self):
+        (self.dir / f"applications/{app.APP_ID}.desktop").write_text(app.menu_entry(), encoding="utf-8")
+        self.assertEqual(self.bindings(""), {a: [k] for a, k in kde.DEFAULTS.items()})
+        self.assertEqual(self.bindings(f"[services][{app.APP_ID}.desktop]\nreply=none\nhistory=F9\n"),
+                         {"reply_all": [kde.DEFAULTS["reply_all"]], "history": ["F9"]})
+
     def test_custom_commands(self):
         for name, command in (("a", '"/opt/my apps/dota-translator" reply --all'), ("b", "/usr/bin/other history")):
             (self.dir / f"applications/net.local.{name}.desktop").write_text(
@@ -502,7 +508,7 @@ class KdeShortcuts(unittest.TestCase):
 
     def test_update_adds_new_menu_actions(self):
         path = self.dir / "entry.desktop"
-        with mock.patch.object(app, "desktop_file", return_value=path):
+        with mock.patch.object(app, "desktop_file", return_value=path), mock.patch.object(app, "reload_menu"):
             app.refresh_menu_entry()
             self.assertFalse(path.exists())
             path.write_text("[Desktop Entry]\nExec=/another/copy\n")

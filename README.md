@@ -110,9 +110,9 @@ chat on your own server.
 ## Replies
 
 On Windows, Ctrl+Enter (allies) and Ctrl+Shift+Enter (all) open the reply box while Dota is in front.
-On Linux the desktop owns the shortcuts and none is set at first. On KDE, open System Settings > Keyboard > Shortcuts,
-choose Add New > Application and pick *Dota Translator*, then give its actions keys. The *Replies* tab shows the keys
-that are set. On other desktops, bind these commands (the tab has buttons to copy them):
+On KDE they are Meta+Enter (allies) and Meta+Shift+Enter (all). KDE's shortcuts work in every program, so Ctrl+Enter is
+left alone. Change them in System Settings > Keyboard > Shortcuts > *Dota Translator*; the *Replies* tab shows the
+current keys. On other desktops, bind these commands (the tab has buttons to copy them):
 
     /path/to/dota-translator reply          # allies
     /path/to/dota-translator reply --all    # all chat
@@ -124,8 +124,7 @@ key presses, so it is off by default.
 
 ## Recent translations
 
-Missed a line in a fight? Ctrl+Shift+H on Windows (or the key you gave it on Linux) shows the
-last 15 translated lines again, with the time and your own translated replies, in place of the live ones. The same
+Missed a line in a fight? Ctrl+Shift+H (on Windows and KDE) shows the last 15 translated lines again, with the time and your own translated replies, in place of the live ones. The same
 key hides them, or they go after 20 seconds. Dota keeps the focus.
 
 On Windows all three shortcuts can be changed on the *Replies* tab: click a box and press the keys. They need Ctrl,
