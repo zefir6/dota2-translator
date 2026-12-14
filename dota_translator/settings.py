@@ -2,7 +2,7 @@
 import threading
 from gi.repository import GLib, Gtk, Pango
 
-from . import hud
+from . import hud, local
 from .overlay import sized
 from .translate import ENGINES, LANGUAGES, TranslationError, clean_key, find_local_servers, no_models_help, \
     wrong_key
@@ -32,6 +32,23 @@ class SettingsWindow(Gtk.ApplicationWindow):
         self.note = self._wide(Gtk.Label(xalign=0, wrap=True, max_width_chars=60, selectable=True))
         self.note.get_style_context().add_class("dim-label")
         self.link = self._wide(Gtk.LinkButton(uri="https://example.com", halign=Gtk.Align.START))
+
+        # The model run on this PC
+        self.local_info = self._wide(Gtk.Label(xalign=0, wrap=True, max_width_chars=60, selectable=True))
+        self.local_model, self.local_device = Gtk.ComboBoxText(hexpand=True), Gtk.ComboBoxText(hexpand=True)
+        self.local_model.connect("changed", self._local_chosen, "model")
+        self.local_device.connect("changed", self._local_chosen, "device")
+        self.local_action = Gtk.Button()
+        self.local_action.connect("clicked", lambda *_: local.press(self.app.core.local) or self._tick())
+        self.local_remove = Gtk.Button(label="Remove download")
+        self.local_remove.connect("clicked", self._local_remove)
+        self.local_bar = Gtk.ProgressBar(hexpand=True, valign=Gtk.Align.CENTER)
+        buttons = Gtk.Box(spacing=8)
+        for widget, grow in ((self.local_action, False), (self.local_bar, True), (self.local_remove, False)):
+            buttons.pack_start(widget, grow, grow, 0)
+        self.local_state = Gtk.Label(xalign=0, wrap=True, max_width_chars=60, selectable=True)
+        self.local_rows = [self.local_info, *self._add("Model", self.local_model),
+                           *self._add("Run on", self.local_device), self._wide(buttons), self._wide(self.local_state)]
 
         self.url = Gtk.Entry(hexpand=True)
         self.key = Gtk.Entry(hexpand=True, visibility=False, input_purpose=Gtk.InputPurpose.PASSWORD)
@@ -181,6 +198,16 @@ class SettingsWindow(Gtk.ApplicationWindow):
 
     def _tick(self):
         self.status.set_text(self.app.core.status())
+        model = self.app.core.local
+        if self.config["engine"] == "local" and model.detected:
+            label, enabled = local.action(model)
+            self.local_action.set_label(label)
+            self.local_action.set_sensitive(enabled)
+            self.local_remove.set_sensitive(model.installed(model.chosen()[0]) and model.state != "downloading")
+            self.local_bar.set_visible(model.state == "downloading")
+            self.local_bar.set_fraction(model.progress or 0)
+            if self.local_state.get_text() != model.text:
+                self.local_state.set_text(model.text)
         updater = self.app.core.updater
         if self.version.get_text() != updater.text:  # setting it again would drop a selection
             self.version.set_text(updater.text)
@@ -196,7 +223,8 @@ class SettingsWindow(Gtk.ApplicationWindow):
     def _show_engine(self, keep_result=False):
         engine_id = self.config["engine"]
         engine, stored = ENGINES[engine_id], self.config.engine(engine_id)
-        hosted, local = engine_id not in ("google", "custom"), engine_id == "custom"
+        custom, here = engine_id == "custom", engine_id == "local"
+        hosted = engine_id not in ("google", "custom", "local")
         self._loading = True
         self.url.set_text(stored["base_url"])
         self.url.set_placeholder_text(engine.base_url)
@@ -213,18 +241,69 @@ class SettingsWindow(Gtk.ApplicationWindow):
         self.note.set_text(engine.note)
         if engine.key_url:
             self.link.set_uri(engine.key_url)
-            self.link.set_label("Get Ollama" if local else f"Get an API key from {engine.name}")
-        self.test_button.set_label("Test translation" if engine_id == "google" else "Connect and test")
+            self.link.set_label("Gemma Terms of Use" if here else "Get Ollama" if custom else
+                                f"Get an API key from {engine.name}")
+        self.test_button.set_label("Test translation" if engine_id in ("google", "local") else "Connect and test")
         shown = {self.link: bool(engine.key_url), self.other_address: hosted, self.fallback: engine_id != "google"}
-        shown.update(dict.fromkeys(self.key_rows + self.model_rows, engine_id != "google"))
-        shown.update(dict.fromkeys(self.url_rows, local or (hosted and self.other_address.get_active())))
+        shown.update(dict.fromkeys(self.key_rows + self.model_rows, engine_id not in ("google", "local")))
+        shown.update(dict.fromkeys(self.url_rows, custom or (hosted and self.other_address.get_active())))
+        shown.update(dict.fromkeys(self.local_rows, here))
         for widget, visible in shown.items():
             widget.set_visible(visible)
         if keep_result:
             return
+        self.app.core.engine_changed()
         self.result.set_text(wrong_key(engine_id, clean_key(stored["key"])))
-        if local and not stored["base_url"]:
+        if custom and not stored["base_url"]:
             self._background(find_local_servers, self._found_local)
+        if here:
+            self._show_local()
+
+    # ---- the model run on this PC
+    def _show_local(self):
+        model = self.app.core.local
+        if model.detected:
+            return self._fill_local()
+        self.local_info.set_text("Checking this PC's graphics card and memory…")
+        for widget in (self.local_action, self.local_remove, self.local_model, self.local_device):
+            widget.set_sensitive(False)
+        self.local_bar.set_visible(False)
+
+        def detect():
+            model.advice()
+            GLib.idle_add(lambda: self._fill_local() and False)
+        threading.Thread(target=detect, daemon=True).start()
+
+    def _fill_local(self):
+        model = self.app.core.local
+        advice, settings = model.advice(), model.settings
+        chosen = model.chosen()[0]
+        self._loading = True
+        for combo, choices, active in ((self.local_model, local.model_labels(advice), chosen),
+                                       (self.local_device, local.device_labels(advice, chosen), settings["device"])):
+            combo.remove_all()
+            for key, label in choices.items():
+                combo.append(key, label)
+            combo.set_active_id(active)
+            combo.set_sensitive(True)
+        self._loading = False
+        self.local_info.set_text(advice.reason)
+        self._tick()
+
+    def _local_chosen(self, combo, field):
+        if self._loading or combo.get_active_id() is None:
+            return
+        model = self.app.core.local
+        model.choose(**{field: combo.get_active_id()})
+        if field == "model":
+            self._fill_local()  # what fits depends on the model
+        local.restart_if_running(model)
+
+    def _local_remove(self, _button):
+        model = self.app.core.local
+        chosen = model.chosen()[0]
+        if chosen:
+            threading.Thread(target=model.remove, args=(chosen,), daemon=True).start()
 
     def _found_local(self, found):
         if self.config["engine"] != "custom":

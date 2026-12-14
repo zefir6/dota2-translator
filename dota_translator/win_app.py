@@ -11,7 +11,7 @@ import urllib.request
 from tkinter import font as tkfont
 from tkinter import ttk
 
-from . import hud, update, win32
+from . import hud, local, update, win32
 from .core import Core
 from .translate import ENGINES, LANGUAGES, clean_key, find_local_servers, no_models_help, wrong_key
 
@@ -194,6 +194,27 @@ class Settings:
         self.link = self._wide(ttk.Label(self.grid, foreground="#0066cc", cursor="hand2", font=("Segoe UI", 9,
                                                                                             "underline")))
         self.link.bind("<Button-1>", lambda _event: webbrowser.open(ENGINES[self.config["engine"]].key_url))
+
+        # The model run on this PC
+        first = self._row
+        self.local_info = self._wide(ttk.Label(self.grid, wraplength=520))
+        self.local_model = ttk.Combobox(self.grid, state="readonly")
+        self.local_device = ttk.Combobox(self.grid, state="readonly")
+        self._add("Model", self.local_model)
+        self._add("Run on", self.local_device)
+        self.local_model.bind("<<ComboboxSelected>>", lambda _event: self._local_chosen("model"))
+        self.local_device.bind("<<ComboboxSelected>>", lambda _event: self._local_chosen("device"))
+        self.local_keys = {"model": [], "device": []}  # the ids behind each combo's lines
+        buttons = ttk.Frame(self.grid)
+        self.local_action = ttk.Button(buttons, command=lambda: local.press(self.core.local))
+        self.local_bar = ttk.Progressbar(buttons, maximum=1.0, length=240)
+        self.local_remove = ttk.Button(buttons, text="Remove download", command=self._local_remove)
+        self.local_action.pack(side="left")
+        self.local_bar.pack(side="left", fill="x", expand=True, padx=8)
+        self.local_remove.pack(side="left")
+        self._wide(buttons)
+        self.local_state = self._wide(ttk.Label(self.grid, wraplength=520))
+        self.local_rows = [c for c in self.grid.winfo_children() if first <= int(c.grid_info()["row"]) < self._row]
         self.fields = {"key": self._entry("API key", lambda: self._engine_changed("key"), show="•"),
                        "model": tk.StringVar(self.window)}
         self.key_rows = self.grid.grid_slaves(row=self._row - 1)
@@ -347,6 +368,14 @@ class Settings:
     def _tick(self):
         if self.window.winfo_exists():
             self.status.configure(text=self.core.status())
+            model = self.core.local
+            if self.config["engine"] == "local" and model.detected:
+                label, enabled = local.action(model)
+                self.local_action.configure(text=label, state="normal" if enabled else "disabled")
+                removable = model.installed(model.chosen()[0]) and model.state != "downloading"
+                self.local_remove.configure(state="normal" if removable else "disabled")
+                self.local_bar.configure(value=model.progress or 0)
+                self.local_state.configure(text=model.text)
             updater = self.core.updater
             self.version.configure(text=updater.text)
             self.update_button.configure(text="Restart and update" if updater.ready else "Check now")
@@ -361,7 +390,8 @@ class Settings:
     def _show_engine(self, keep_result=False):
         engine_id = self.config["engine"]
         engine, stored = ENGINES[engine_id], self.config.engine(engine_id)
-        hosted, local = engine_id not in ("google", "custom"), engine_id == "custom"
+        custom, here = engine_id == "custom", engine_id == "local"
+        hosted = engine_id not in ("google", "custom", "local")
         self._loading = True
         for field, value in self.fields.items():
             value.set(stored[field])
@@ -370,24 +400,74 @@ class Settings:
         self._loading = False
         self.model.configure(values=engine.suggested)
         note = engine.note
-        if engine_id != "google":
+        if engine_id not in ("google", "local"):
             if engine.model:
                 note += f"\nWith no model set: {engine.model}."
             elif not stored["model"]:
                 note += "\nWith no model set, Connect and test picks one."
         self.note.configure(text=note)
-        self.link.configure(text="Get Ollama" if local else f"Get an API key from {engine.name}")
-        self.test_button.configure(text="Test translation" if engine_id == "google" else "Connect and test")
+        self.link.configure(text="Gemma Terms of Use" if here else "Get Ollama" if custom else
+                            f"Get an API key from {engine.name}")
+        self.test_button.configure(text="Test translation" if engine_id in ("google", "local") else "Connect and test")
         shown = {self.link: bool(engine.key_url), self.other_check: hosted, self.fallback: engine_id != "google"}
-        shown.update(dict.fromkeys(self.key_rows + self.model_rows, engine_id != "google"))
-        shown.update(dict.fromkeys(self.url_rows, local or (hosted and self.other_address.get())))
+        shown.update(dict.fromkeys(self.key_rows + self.model_rows, engine_id not in ("google", "local")))
+        shown.update(dict.fromkeys(self.url_rows, custom or (hosted and self.other_address.get())))
+        shown.update(dict.fromkeys(self.local_rows, here))
         for widget, visible in shown.items():
             widget.grid() if visible else widget.grid_remove()
         if keep_result:
             return
+        self.core.engine_changed()
         self.result.configure(text=wrong_key(engine_id, clean_key(stored["key"])))
-        if local and not stored["base_url"]:
+        if custom and not stored["base_url"]:
             self._background(find_local_servers, self._found_local)
+        if here:
+            self._show_local()
+
+    # ---- the model run on this PC
+    def _show_local(self):
+        model = self.core.local
+        if model.detected:
+            return self._fill_local()
+        self.local_info.configure(text="Checking this PC's graphics card and memory…")
+        for widget in (self.local_action, self.local_remove, self.local_model, self.local_device):
+            widget.configure(state="disabled")
+
+        def detect():
+            model.advice()
+            self.app.call(self._fill_local)
+        threading.Thread(target=detect, daemon=True).start()
+
+    def _fill_local(self):
+        if not self.window.winfo_exists():
+            return
+        model = self.core.local
+        advice, settings = model.advice(), model.settings
+        chosen = model.chosen()[0]
+        for field, combo, choices, active in (
+                ("model", self.local_model, local.model_labels(advice), chosen),
+                ("device", self.local_device, local.device_labels(advice, chosen), settings["device"])):
+            self.local_keys[field] = list(choices)
+            combo.configure(values=list(choices.values()), state="readonly")
+            if active in choices:
+                combo.current(self.local_keys[field].index(active))
+        self.local_info.configure(text=advice.reason)
+
+    def _local_chosen(self, field):
+        combo = self.local_model if field == "model" else self.local_device
+        if combo.current() < 0:
+            return
+        model = self.core.local
+        model.choose(**{field: self.local_keys[field][combo.current()]})
+        if field == "model":
+            self._fill_local()  # what fits depends on the model
+        local.restart_if_running(model)
+
+    def _local_remove(self):
+        model = self.core.local
+        chosen = model.chosen()[0]
+        if chosen:
+            threading.Thread(target=model.remove, args=(chosen,), daemon=True).start()
 
     def _found_local(self, found):
         if self.config["engine"] != "custom":

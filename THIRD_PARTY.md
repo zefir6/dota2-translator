@@ -25,3 +25,12 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Downloaded when you choose "This PC"
+
+These are not part of the program. The app downloads them from their publishers when asked, into the data folder:
+
+- [llama.cpp](https://github.com/ggml-org/llama.cpp), MIT License, Copyright (c) 2023-2026 The ggml authors.
+- Gemma 3, by Google, from <https://huggingface.co/ggml-org>, under the
+  [Gemma Terms of Use](https://ai.google.dev/gemma/terms) and its
+  [Prohibited Use Policy](https://ai.google.dev/gemma/prohibited_use_policy).

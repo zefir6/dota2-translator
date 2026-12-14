@@ -110,19 +110,59 @@ class Updater:
         folder = staging(self.root)
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir()
-        sha, size = hashlib.sha256(), 0
-        request = urllib.request.Request(url, headers={"User-Agent": f"dota-translator/{__version__}"})
-        with urllib.request.urlopen(request, timeout=30) as source, open(folder / ASSET, "wb") as target:
+        try:
+            download(url, folder / ASSET, digest, MAX_SIZE)
+        except Exception:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+        (folder / "ready.json").write_text(json.dumps({"version": version, "digest": digest}), encoding="utf-8")
+
+
+class Cancelled(Exception):
+    pass
+
+
+def download(url: str, target: Path, digest: str, max_size: int, progress=None, cancelled=None):
+    """Fetch url into target, checked against digest ("sha256:<hex>").
+
+    An interrupted download is kept as target.part and continued next time. progress(done, total) is called as
+    it goes; cancelled() returning True stops it with Cancelled, keeping what has arrived.
+    """
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise ValueError("no checksum for the download")
+    part = target.with_name(target.name + ".part")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    sha, done = hashlib.sha256(), part.stat().st_size if part.exists() else 0
+    headers = {"User-Agent": f"dota-translator/{__version__}"}
+    if done:
+        headers["Range"] = f"bytes={done}-"
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as source:
+        if source.status != 206:  # the whole file again
+            done = 0
+        total = done + int(source.headers.get("Content-Length") or 0)
+        if total > max_size:
+            raise ValueError("the download is too large")
+        if total and shutil.disk_usage(target.parent).free < total - done + (256 << 20):
+            raise OSError(f"not enough free disk space: {(total - done) / (1 << 30):.1f} GB needed")
+        with open(part, "r+b" if done else "wb") as out:
+            while done and (block := out.read(1 << 20)):  # what an earlier attempt got
+                sha.update(block)
+            out.seek(done)
+            out.truncate()
             while block := source.read(1 << 16):
-                size += len(block)
-                if size > MAX_SIZE:
+                done += len(block)
+                if done > max_size:
                     raise ValueError("the download is too large")
                 sha.update(block)
-                target.write(block)
-        if f"sha256:{sha.hexdigest()}" != digest:
-            shutil.rmtree(folder, ignore_errors=True)
-            raise ValueError("the download does not match its checksum")
-        (folder / "ready.json").write_text(json.dumps({"version": version, "digest": digest}), encoding="utf-8")
+                out.write(block)
+                if progress:
+                    progress(done, total)
+                if cancelled and cancelled():
+                    raise Cancelled()
+    if f"sha256:{sha.hexdigest()}" != digest:
+        part.unlink(missing_ok=True)
+        raise ValueError("the download does not match its checksum")
+    os.replace(part, target)
 
 
 def apply(root: Path | None = None) -> bool:

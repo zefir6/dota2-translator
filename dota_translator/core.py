@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import gsi, hud
+from .local import LocalModel
 from .update import Updater
 from .translate import LANGUAGES, TranslationError, Translator, needs_translation, script_language
 
@@ -23,7 +24,8 @@ SAMPLES = [("го рошан после драки", 0, "team"), ("tem uma ward 
 class Core:
     def __init__(self, config, call, overlay, deliver):
         self.config, self.call, self.overlay, self.deliver = config, call, overlay, deliver
-        self.translator = Translator(config)
+        self.local = LocalModel(config)
+        self.translator = Translator(config, self.local)
         self.pool = ThreadPoolExecutor(4)
         self.updater = Updater()
         self._closing = threading.Event()
@@ -35,6 +37,7 @@ class Core:
 
     def connect(self, on_command=None):
         config = self.config
+        self.engine_changed()
         try:
             self.server = gsi.GSIServer(config["port"], config["token"],
                                         lambda m: self.call(self.incoming, m), on_command)
@@ -53,6 +56,14 @@ class Core:
                 self.overlay.notice("Dota Translator is set up. Restart Dota 2 once if it is running.")
         except OSError as e:
             self.problem = f"Cannot write Dota's chat feed config: {e}"
+
+    def engine_changed(self):
+        """Run the model on this PC only while it is the chosen engine: it holds memory Dota could use."""
+        if self.config["engine"] == "local":
+            if self.local.state in ("idle", "failed") and self.local.installed(self.local.chosen()[0]):
+                threading.Thread(target=self.local.start, daemon=True).start()
+        elif self.local.url or self.local.state == "starting":
+            threading.Thread(target=self.local.stop, daemon=True).start()
 
     def watch_updates(self):
         """Look for a new version soon after the start and every six hours, but not during a match."""
@@ -74,10 +85,13 @@ class Core:
         self._closing.set()
         if self.server:
             self.server.stop()
+        self.local.stop()
         self.pool.shutdown(wait=False, cancel_futures=True)
 
     def status(self) -> str:
-        return self.problem or self.translation_problem or self.server.status()
+        local = self.config["engine"] == "local" and self.local.state in ("starting", "failed", "downloading")
+        return self.problem or (self.local.status() if local else "") or self.translation_problem \
+            or self.server.status()
 
     def reply_language(self) -> str:
         return self.last_lang if self.config["reply_lang"] == "auto" else self.config["reply_lang"]

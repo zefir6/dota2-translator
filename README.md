@@ -77,17 +77,32 @@ Chosen in the settings window, each with its own key, model and server address:
 
 - **Remote APIs:** OpenAI, Gemini, Claude, Groq, OpenRouter, DeepSeek, Mistral. Gemini and Groq have free tiers,
   the easiest start.
-- **Custom / local:** any OpenAI-compatible server (llama-swap, llama.cpp, LM Studio, Ollama, vLLM).
+- **This PC:** a model downloaded and run by the app, see below.
+- **Custom / local:** any OpenAI-compatible server you run yourself (llama-swap, llama.cpp, LM Studio, Ollama, vLLM).
   The address ends in `/v1`. *Connect and test* finds Ollama, LM Studio, llama.cpp and vLLM on their usual ports.
 - **No key:** Google Translate's public endpoint with a Dota slang glossary, then MyMemory when Google
   refuses. Google often does, and MyMemory allows about 5000 characters a day, so an API is better for regular use.
 
 ### Running a model on your own PC
 
-The smallest model that copes with Dota slang in many languages is about 4 billion parameters: **Gemma 3 4B**
-(`ollama pull gemma3:4b`, about 3 GB), or Qwen3 4B Instruct 2507, which is stronger in Chinese. Smaller ones miss the
-slang and break the answer format, so lines fall back to Google. The model shares the PC with Dota: on a graphics card
-with less than about 12 GB, running it on the processor keeps Dota's frame rate, at one to three seconds a line.
+Choose **This PC** as the engine. The app looks at the graphics card, the memory and Dota's resolution, and
+recommends a model and where to run it:
+
+| Graphics memory left after Dota | Model | Runs on |
+|---|---|---|
+| 9 GB or more (16 GB cards and up) | Gemma 3 12B (7.3 GB download) | graphics card |
+| 3.5 GB or more (8 GB cards at 1080p, 12 GB cards) | Gemma 3 4B (2.5 GB download) | graphics card |
+| less, with 12 GB of memory or more | Gemma 3 4B | processor, 1 to 3 seconds a line |
+| less, with less memory | none: use Gemini or Groq, free online | |
+
+Dota is given 3 GB of graphics memory at 1080p, 4 GB at 1440p and 5 GB at 4K, plus 0.5 GB, so the model never
+pushes it out. *Download and start* fetches [llama.cpp](https://github.com/ggml-org/llama.cpp) (its Vulkan build, for
+NVIDIA, AMD and Intel cards) and the model, checks both against the SHA-256 their sites publish, and runs them
+while the app runs, at low priority. Nothing leaves the PC. You can pick another model or device; choices that may
+slow Dota down are marked. The download continues where it stopped if interrupted.
+
+Gemma is Google's model, under the [Gemma Terms of Use](https://ai.google.dev/gemma/terms). The files are kept in
+`~/.local/share/dota-translator` (`%LOCALAPPDATA%\dota-translator` on Windows); `uninstall` deletes them.
 
 If an API fails, the line goes to the no-key services, and the settings window says why. Untick that option to keep
 chat on your own server.
