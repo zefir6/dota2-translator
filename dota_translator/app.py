@@ -2,11 +2,12 @@
 import argparse
 import logging
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
 
-from . import __version__, gsi
+from . import __version__, gsi, kde
 from .config import DATA_DIR, Config
 from .translate import TranslationError, Translator
 
@@ -32,12 +33,13 @@ def install(config) -> int:
     return 0
 
 
-def install_menu_entry():
-    launcher = Path(__file__).resolve().parent.parent / "dota-translator"
-    path = desktop_file()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    command = f'"{launcher}"'
-    path.write_text(f"""[Desktop Entry]
+def launch_command() -> str:
+    return f'"{Path(__file__).resolve().parent.parent / "dota-translator"}"'
+
+
+def menu_entry() -> str:
+    command = launch_command()
+    return f"""[Desktop Entry]
 Type=Application
 Name=Dota Translator
 Comment=Live Dota 2 chat translation
@@ -57,12 +59,41 @@ Exec={command} reply --all
 [Desktop Action history]
 Name=Show recent translations
 Exec={command} history
+X-KDE-Shortcuts={kde.DEFAULTS["history"]}
 
 [Desktop Action quit]
 Name=Quit
 Exec={command} quit
-""", encoding="utf-8")
+"""
+
+
+def reload_menu():
+    """KDE takes up the entry's shortcuts when its menu cache is rebuilt."""
+    if shutil.which("kbuildsycoca6"):
+        try:
+            subprocess.run(["kbuildsycoca6"], timeout=20, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
+def install_menu_entry():
+    path = desktop_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(menu_entry(), encoding="utf-8")
+    reload_menu()
     print(f"Menu entry:       {path}")
+
+
+def refresh_menu_entry():
+    """An update can add actions. Leaves the entry alone if there is none or it starts another copy."""
+    path = desktop_file()
+    try:
+        current = path.read_text(encoding="utf-8")
+        if current != menu_entry() and f"Exec={launch_command()}" in current.splitlines():
+            path.write_text(menu_entry(), encoding="utf-8")
+            reload_menu()
+    except OSError:
+        pass
 
 
 def uninstall(config) -> int:
@@ -71,6 +102,7 @@ def uninstall(config) -> int:
         gsi.uninstall(dota)
     if not WINDOWS:
         desktop_file().unlink(missing_ok=True)
+        reload_menu()
     print("Removed the feed config.")
     if DATA_DIR.exists():
         size = sum(f.stat().st_size for f in DATA_DIR.rglob("*") if f.is_file())
@@ -125,4 +157,5 @@ def main(argv=None) -> int:
         from .win_app import run
     else:
         from .gtk_app import run
+        refresh_menu_entry()
     return run(config, argv)

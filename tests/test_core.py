@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
 
-from dota_translator import core, gsi, hud, shortcuts, translate
+from dota_translator import app, core, gsi, hud, kde, shortcuts, translate
 from dota_translator.config import Config
 
 
@@ -469,6 +469,56 @@ class Settings(Base):
             self.assertEqual(stat.S_IMODE(self.config.path.stat().st_mode), 0o600)
         again = Config(self.config.path)
         self.assertEqual(again, self.config)
+
+
+class KdeShortcuts(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        (self.dir / "applications").mkdir()
+
+    def bindings(self, text):
+        (self.dir / "kglobalshortcutsrc").write_text(text, encoding="utf-8")
+        return kde.bindings(app.APP_ID, self.dir, self.dir)
+
+    def test_menu_entry_actions(self):
+        self.assertEqual(self.bindings(
+            "[kwin]\nOverview=Meta+W,Meta+W,Toggle Overview\n\n"
+            f"[services][{app.APP_ID}.desktop]\nreply=Ctrl+Return\\tMeta+R\nreply-all=none\nhistory=Ctrl+Shift+H\n"
+            "\n[services][org.kde.konsole.desktop]\nreply=Ctrl+K\n"),
+            {"reply": ["Ctrl+Return", "Meta+R"], "history": ["Ctrl+Shift+H"]})
+
+    def test_defaults_until_changed_or_cleared(self):
+        (self.dir / f"applications/{app.APP_ID}.desktop").write_text(app.menu_entry(), encoding="utf-8")
+        self.assertEqual(self.bindings(""), {a: [k] for a, k in kde.DEFAULTS.items()})
+        self.assertEqual(self.bindings(f"[services][{app.APP_ID}.desktop]\nreply=F8\n"),
+                         {"reply": ["F8"], "history": ["Ctrl+Shift+H"]})
+        self.assertEqual(self.bindings(f"[services][{app.APP_ID}.desktop]\nhistory=F9\n"), {"history": ["F9"]})
+        self.assertEqual(self.bindings(f"[services][{app.APP_ID}.desktop]\nhistory=none\n"), {})
+
+    def test_custom_commands(self):
+        for name, command in (("a", '"/opt/my apps/dota-translator" reply --all'), ("b", "/usr/bin/other history")):
+            (self.dir / f"applications/net.local.{name}.desktop").write_text(
+                f"[Desktop Entry]\nName={name}\nExec={command}\n", encoding="utf-8")
+        self.assertEqual(self.bindings("[services][net.local.a.desktop]\n_launch=F9\n"
+                                       "[services][net.local.b.desktop]\n_launch=F10\n"
+                                       "[services][net.local.gone.desktop]\n_launch=F11\n"), {"reply_all": ["F9"]})
+
+    def test_no_file(self):
+        self.assertEqual(kde.bindings(app.APP_ID, self.dir, self.dir), {})
+
+    def test_update_adds_new_menu_actions(self):
+        path = self.dir / "entry.desktop"
+        with mock.patch.object(app, "desktop_file", return_value=path), mock.patch.object(app, "reload_menu"):
+            app.refresh_menu_entry()
+            self.assertFalse(path.exists())
+            path.write_text("[Desktop Entry]\nExec=/another/copy\n")
+            app.refresh_menu_entry()
+            self.assertIn("/another/copy", path.read_text())
+            path.write_text(f"[Desktop Entry]\nExec={app.launch_command()}\n")
+            app.refresh_menu_entry()
+            self.assertEqual(path.read_text(encoding="utf-8"), app.menu_entry())
 
 
 class Shortcuts(Base):

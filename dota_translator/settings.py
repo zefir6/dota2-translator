@@ -1,9 +1,14 @@
 """Settings window. Display changes apply at once; everything is saved as it changes."""
+import os
+import shutil
+import subprocess
 import threading
 from gi.repository import GLib, Gtk, Pango
 
-from . import hud, local
+from . import hud, kde, local, send
+from .app import APP_ID, launch_command
 from .overlay import sized
+from .shortcuts import LABELS
 from .translate import ENGINES, LANGUAGES, TranslationError, clean_key, find_local_servers, no_models_help, \
     wrong_key
 
@@ -94,6 +99,7 @@ class SettingsWindow(Gtk.ApplicationWindow):
         self._page("Replies")
         self._combo("After translating", "send_mode", {
             "clipboard": "Copy it, I paste it myself", "keys": "Paste and send it in Dota (presses keys)"})
+        self._shortcuts()
 
         self._page("Updates")
         self._check("Look for new versions and download them", "auto_update")
@@ -130,6 +136,30 @@ class SettingsWindow(Gtk.ApplicationWindow):
         self.grid.attach(widget, 1, self._row, 1, 1)
         self._row += 1
         return label, widget
+
+    def _shortcuts(self):
+        """The desktop owns the shortcuts on Linux, so they are shown here and changed there."""
+        self.keys = {}
+        on_kde = "KDE" in os.environ.get("XDG_CURRENT_DESKTOP", "").split(":")
+        for action, text in LABELS.items():
+            command = " ".join([launch_command(), *kde.COMMANDS[action]])
+            row = Gtk.Box(spacing=12)
+            if on_kde:
+                self.keys[action] = Gtk.Label(xalign=0)
+                row.pack_start(self.keys[action], True, True, 0)
+            copy = Gtk.Button(label="Copy command", tooltip_text=command)
+            copy.connect("clicked", lambda _button, command=command: send.copy(command))
+            row.pack_end(copy, False, False, 0)
+            self._add(text, row)
+        self._wide(Gtk.Label(xalign=0, wrap=True, max_width_chars=60, label=(
+            "These keys work in every program. To set or change them, open System Settings > Keyboard > Shortcuts and pick "
+            "Dota Translator." if on_kde else
+            "To set a key, copy a command and bind it in your desktop's keyboard shortcut settings.")))
+        if on_kde and shutil.which("systemsettings"):
+            button = Gtk.Button(label="Open shortcut settings", halign=Gtk.Align.START)
+            button.connect("clicked", lambda *_: subprocess.Popen(["systemsettings", "kcm_keys"],
+                                                                  start_new_session=True))
+            self._wide(button)
 
     def _combo(self, text, field, choices, after=None):
         combo = Gtk.ComboBoxText(hexpand=True)
@@ -199,6 +229,10 @@ class SettingsWindow(Gtk.ApplicationWindow):
 
     def _tick(self):
         self.status.set_text(self.app.core.status())
+        if self.keys:
+            bound = kde.bindings(APP_ID)
+            for action, label in self.keys.items():
+                label.set_text(" or ".join(bound.get(action, [])) or "Not set")
         model = self.app.core.local
         if self.config["engine"] == "local" and model.detected:
             label, enabled = local.action(model)
