@@ -32,12 +32,13 @@ def install(config) -> int:
     return 0
 
 
-def install_menu_entry():
-    launcher = Path(__file__).resolve().parent.parent / "dota-translator"
-    path = desktop_file()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    command = f'"{launcher}"'
-    path.write_text(f"""[Desktop Entry]
+def launch_command() -> str:
+    return f'"{Path(__file__).resolve().parent.parent / "dota-translator"}"'
+
+
+def menu_entry() -> str:
+    command = launch_command()
+    return f"""[Desktop Entry]
 Type=Application
 Name=Dota Translator
 Comment=Live Dota 2 chat translation
@@ -61,8 +62,25 @@ Exec={command} history
 [Desktop Action quit]
 Name=Quit
 Exec={command} quit
-""", encoding="utf-8")
+"""
+
+
+def install_menu_entry():
+    path = desktop_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(menu_entry(), encoding="utf-8")
     print(f"Menu entry:       {path}")
+
+
+def refresh_menu_entry():
+    """An update can add actions. Leaves the entry alone if there is none or it starts another copy."""
+    path = desktop_file()
+    try:
+        current = path.read_text(encoding="utf-8")
+        if current != menu_entry() and f"Exec={launch_command()}" in current.splitlines():
+            path.write_text(menu_entry(), encoding="utf-8")
+    except OSError:
+        pass
 
 
 def uninstall(config) -> int:
@@ -125,4 +143,5 @@ def main(argv=None) -> int:
         from .win_app import run
     else:
         from .gtk_app import run
+        refresh_menu_entry()
     return run(config, argv)
