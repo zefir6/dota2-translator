@@ -238,7 +238,7 @@ def recommend(hw: Hardware, dota_mb: int) -> Advice:
     where = f"{card}. {dota}, which leaves too little for a model" if gpu else card
     if fits[SMALL]["cpu"]:
         return Advice(SMALL, "cpu", f"{where}. {small.name} runs on the processor instead: "
-                                    f"1 to 3 seconds a line, without slowing Dota.", fits)
+                                    f"a few seconds a line, without slowing Dota.", fits)
     return Advice(None, None, f"{where}, and {hw.ram_mb / 1024:.0f} GB of memory is too little to run one on the "
                               f"processor beside Dota. Google Gemini or Groq, free online, will work better.", fits)
 
@@ -314,7 +314,8 @@ def threads(cpus: int) -> int:
 
 def server_command(server: Path, model: Path, port: int, device: str, gpu: Gpu | None, cpus: int) -> list[str]:
     command = [str(server), "-m", str(model), "--host", "127.0.0.1", "--port", str(port), "-c", str(CONTEXT),
-               "-np", "1", "-t", str(threads(cpus))]
+               "-np", "1", "-t", str(threads(cpus)),
+               "--swa-full"]  # Gemma's sliding-window cache cannot keep the instructions between lines without it
     if device == "gpu":
         return command + (["--device", gpu.device] if gpu and gpu.device else []) + ["-ngl", "99"]
     return command + ["--device", "none", "-ngl", "0"]
@@ -620,7 +621,7 @@ def device_labels(advice: Advice, model_id: str | None) -> dict:
     fits = advice.fits.get(model_id, {"gpu": False, "cpu": False})
     return {"auto": f"Automatically: the {'graphics card' if fits['gpu'] else 'processor'} for this PC",
             "gpu": "Graphics card: fastest" + ("" if fits["gpu"] else " (may slow Dota down)"),
-            "cpu": "Processor: 1 to 3 seconds a line" + ("" if fits["cpu"] else " (may slow Dota down)")}
+            "cpu": "Processor: a few seconds a line" + ("" if fits["cpu"] else " (may slow Dota down)")}
 
 
 def action(model: LocalModel) -> tuple[str, bool]:

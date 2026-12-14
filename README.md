@@ -92,7 +92,7 @@ recommends a model and where to run it:
 |---|---|---|
 | 9 GB or more (16 GB cards and up) | Gemma 3 12B (7.3 GB download) | graphics card |
 | 3.5 GB or more (8 GB cards at 1080p, 12 GB cards) | Gemma 3 4B (2.5 GB download) | graphics card |
-| less, with 12 GB of memory or more | Gemma 3 4B | processor, 1 to 3 seconds a line |
+| less, with 12 GB of memory or more | Gemma 3 4B | processor, a few seconds a line |
 | less, with less memory | none: use Gemini or Groq, free online | |
 
 Dota is given 3 GB of graphics memory at 1080p, 4 GB at 1440p and 5 GB at 4K, plus 0.5 GB, so the model never

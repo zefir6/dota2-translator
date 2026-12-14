@@ -144,6 +144,7 @@ class Advice(unittest.TestCase):
         cpu = local.server_command(server, model, 5000, "cpu", gpu, 16)
         self.assertEqual(cpu[-4:], ["--device", "none", "-ngl", "0"])
         self.assertEqual(cpu[cpu.index("-t") + 1], "8")
+        self.assertIn("--swa-full", cpu)  # or llama.cpp reads the whole prompt again for every line
         self.assertEqual([local.threads(n) for n in (1, 4, 12, 64)], [2, 2, 6, 8])
 
     def test_missing_library_is_named(self):
