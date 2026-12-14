@@ -5,7 +5,7 @@ stylesheet, in units of 1/1080 of the screen height. It is read from there, so i
 This opens one of the game's data files on disk, never the running game.
 
 The time is the console variable dota_hud_chat_fade_time. The settings menu does not offer it, so it is 7 seconds
-unless the player has changed it by hand.
+unless the player has changed it by hand. Translations stay DURATION_FACTOR times as long.
 """
 import logging
 import re
@@ -123,8 +123,18 @@ def clamp(field: str, value: float) -> float:
     return value if decimals else int(value)
 
 
+# A translation shows up a second or more after Dota's own line, and there is more to read: the translation and the
+# original. So it stays longer than the game's own line.
+DURATION_FACTOR = 1.8
+
+
+def auto_seconds(box: ChatBox) -> float:
+    low, high, _decimals = RANGES["duration"]
+    return min(high, max(low, round(box.fade * DURATION_FACTOR, 1)))
+
+
 def seconds_on_screen(config, box: ChatBox) -> float:
-    return box.fade if config["auto_duration"] else config["duration"]
+    return auto_seconds(box) if config["auto_duration"] else config["duration"]
 
 
 def overlay_place(config, box: ChatBox, width: int, height: int) -> tuple[int, int, int]:

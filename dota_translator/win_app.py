@@ -242,7 +242,8 @@ class Settings:
         self.preview = self._wide(tk.Canvas(self.grid, height=84, bg="#2a3b28", highlightthickness=0))
         self.preview.grid(sticky="ew")
         self.preview.bind("<Configure>", lambda _event: self._shown())
-        self._check(f"Keep lines as long as Dota's own chat does ({app.overlay.chat.fade:g} seconds)", "auto_duration",
+        self._check((f"Keep lines a little longer than Dota's own chat: {hud.DURATION_FACTOR:g} × "
+                     f"{app.overlay.chat.fade:g} = {hud.auto_seconds(app.overlay.chat):g} seconds"), "auto_duration",
                     self._placed)
         first = self._row
         self._scale("Seconds on screen", "duration")
