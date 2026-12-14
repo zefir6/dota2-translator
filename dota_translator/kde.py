@@ -5,8 +5,8 @@ import os
 import shlex
 from pathlib import Path
 
-# KDE's shortcuts work in every program, not only in Dota, so Ctrl+Enter is left to the others
-DEFAULTS = {"reply": "Meta+Return", "reply_all": "Meta+Shift+Return", "history": "Ctrl+Shift+H"}
+# KDE's shortcuts work in every program, not only in Dota, so the reply keys are left for the player to choose
+DEFAULTS = {"history": "Ctrl+Shift+H"}
 COMMANDS = {"reply": ["reply"], "reply_all": ["reply", "--all"], "history": ["history"]}
 MENU_ACTIONS = {"reply": "reply", "reply-all": "reply_all", "history": "history"}  # ids in our menu entry
 

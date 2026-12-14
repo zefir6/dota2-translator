@@ -492,8 +492,10 @@ class KdeShortcuts(unittest.TestCase):
     def test_defaults_until_changed_or_cleared(self):
         (self.dir / f"applications/{app.APP_ID}.desktop").write_text(app.menu_entry(), encoding="utf-8")
         self.assertEqual(self.bindings(""), {a: [k] for a, k in kde.DEFAULTS.items()})
-        self.assertEqual(self.bindings(f"[services][{app.APP_ID}.desktop]\nreply=none\nhistory=F9\n"),
-                         {"reply_all": [kde.DEFAULTS["reply_all"]], "history": ["F9"]})
+        self.assertEqual(self.bindings(f"[services][{app.APP_ID}.desktop]\nreply=F8\n"),
+                         {"reply": ["F8"], "history": ["Ctrl+Shift+H"]})
+        self.assertEqual(self.bindings(f"[services][{app.APP_ID}.desktop]\nhistory=F9\n"), {"history": ["F9"]})
+        self.assertEqual(self.bindings(f"[services][{app.APP_ID}.desktop]\nhistory=none\n"), {})
 
     def test_custom_commands(self):
         for name, command in (("a", '"/opt/my apps/dota-translator" reply --all'), ("b", "/usr/bin/other history")):

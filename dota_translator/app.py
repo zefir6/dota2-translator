@@ -51,12 +51,10 @@ Actions=reply;reply-all;history;quit;
 [Desktop Action reply]
 Name=Reply to allies
 Exec={command} reply
-X-KDE-Shortcuts={kde.DEFAULTS["reply"]}
 
 [Desktop Action reply-all]
 Name=Reply to all
 Exec={command} reply --all
-X-KDE-Shortcuts={kde.DEFAULTS["reply_all"]}
 
 [Desktop Action history]
 Name=Show recent translations

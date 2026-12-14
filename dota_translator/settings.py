@@ -152,7 +152,7 @@ class SettingsWindow(Gtk.ApplicationWindow):
             row.pack_end(copy, False, False, 0)
             self._add(text, row)
         self._wide(Gtk.Label(xalign=0, wrap=True, max_width_chars=60, label=(
-            "These keys work in every program. To change them, open System Settings > Keyboard > Shortcuts and pick "
+            "These keys work in every program. To set or change them, open System Settings > Keyboard > Shortcuts and pick "
             "Dota Translator." if on_kde else
             "To set a key, copy a command and bind it in your desktop's keyboard shortcut settings.")))
         if on_kde and shutil.which("systemsettings"):

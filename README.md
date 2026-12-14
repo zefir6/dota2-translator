@@ -110,9 +110,8 @@ chat on your own server.
 ## Replies
 
 On Windows, Ctrl+Enter (allies) and Ctrl+Shift+Enter (all) open the reply box while Dota is in front.
-On KDE they are Meta+Enter (allies) and Meta+Shift+Enter (all). KDE's shortcuts work in every program, so Ctrl+Enter is
-left alone. Change them in System Settings > Keyboard > Shortcuts > *Dota Translator*; the *Replies* tab shows the
-current keys. On other desktops, bind these commands (the tab has buttons to copy them):
+On KDE, choose the keys in System Settings > Keyboard > Shortcuts > *Dota Translator*. None is set for replies at first,
+because KDE's shortcuts work in every program, not only in Dota. The *Replies* tab shows the current keys. On other desktops, bind these commands (the tab has buttons to copy them):
 
     /path/to/dota-translator reply          # allies
     /path/to/dota-translator reply --all    # all chat
