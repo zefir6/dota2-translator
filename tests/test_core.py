@@ -139,6 +139,18 @@ class CoreFlow(Base):
         self.say("vamos mid", "go mid", "pt")
         self.overlay.line.assert_not_called()
 
+    def test_status_says_when_google_stands_in(self):
+        self.core.server = mock.Mock(status=lambda: "listening")
+        self.config["engine"] = "gemini"
+        self.core.translator.fallback = "Gemini refused the API key."
+        with mock.patch.object(self.core.translator, "translate",
+                               return_value=translate.Translation("go mid", "ru", "google")):
+            self.core.incoming(gsi.ChatMessage("го мид", 0, "team"))
+        self.assertEqual(self.core.status(), "Google Translate is standing in. Gemini refused the API key.")
+        self.core.translator.fallback = ""
+        self.say("го топ", "go top", "ru")
+        self.assertEqual(self.core.status(), "listening")
+
 
 class ChatPosition(Base):
     STYLE = ("junk\x01DOTAChat{width:1px;}DOTAChat#HudChat{vertical-align: bottom;y: -200px;width: 700px;height: 460px;}"
@@ -235,9 +247,27 @@ class Suggestions(unittest.TestCase):
         self.assertEqual(suggest("openai", ids), ["gpt-6-luna", "x-mini"])
         self.assertEqual(suggest("custom", ids), ["gpt-6-luna", "x-mini", "big-model", "minimax-m4"])
         self.assertEqual(suggest("groq", ["big"]), ["big"])
+        self.assertEqual(suggest("custom", ["qwen3:8b", "gemma3:4b", "nomic-embed-text"]), ["gemma3:4b", "qwen3:8b"])
         self.assertEqual(len(suggest("groq", [f"m{i}-mini" for i in range(50)])), 10)
         catalogue = ["openai/gpt-6-luna"] + [f"m{i}-mini" for i in range(200)]
         self.assertEqual(suggest("openrouter", catalogue), ["openai/gpt-6-luna"])
+
+
+class Keys(unittest.TestCase):
+    def test_pasted_keys_are_cleaned(self):
+        for pasted in ("sk-abc", "  sk-abc\n", '"sk-abc"', "Bearer sk-abc", "Authorization: Bearer sk-abc",
+                       "OPENAI_API_KEY=sk-abc", "export OPENAI_API_KEY='sk-abc'", "sk-a\nbc"):
+            self.assertEqual(translate.clean_key(pasted.removeprefix("export ")), "sk-abc", pasted)
+        self.assertEqual(translate.clean_key("AIzaSyX-1_2"), "AIzaSyX-1_2")
+
+    def test_key_for_another_engine(self):
+        self.assertEqual(translate.key_engine("sk-ant-api03-x"), "anthropic")
+        self.assertEqual(translate.key_engine("sk-or-v1-x"), "openrouter")
+        self.assertEqual(translate.key_engine("AIzaSy"), "gemini")
+        self.assertIsNone(translate.key_engine("sk-0123"))  # DeepSeek and old OpenAI keys look alike
+        self.assertIn("a key for Anthropic Claude", translate.wrong_key("openai", "sk-ant-api03-x"))
+        self.assertEqual(translate.wrong_key("anthropic", "sk-ant-api03-x"), "")
+        self.assertEqual(translate.wrong_key("deepseek", "sk-0123"), "")
 
 
 class Engines(Base):
@@ -246,17 +276,21 @@ class Engines(Base):
     def setUp(self):
         super().setUp()
         self.calls, self.reject_extras, self.mandatory_reasoning, self.code = [], False, False, 200
+        self.listed = [{"id": "models/b"}, {"id": "a"}]
         test = self
 
         class Api(BaseHTTPRequestHandler):
             def do_GET(self):
-                self.answer(200, {"data": [{"id": "models/b"}, {"id": "a"}]})
+                test.calls.append((self.path, self.headers, None))
+                if test.code != 200:
+                    return self.answer(test.code, {"error": {"message": "API key not valid"}})
+                self.answer(200, {"data": test.listed})
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 test.calls.append((self.path, self.headers, body))
                 if test.code != 200:
-                    return self.answer(test.code, {"error": {"message": "bad key"}})
+                    return self.answer(test.code, {"error": {"message": "API key not valid"}})
                 if test.mandatory_reasoning and body.get("reasoning") == {"effort": "none"}:
                     return self.answer(400, {"error": {"message": "reasoning is mandatory"}})
                 if test.reject_extras and "response_format" in body:
@@ -321,8 +355,9 @@ class Engines(Base):
         with mock.patch.object(translate, "_google", return_value=("g", "ru")) as google:
             with self.assertLogs("dota_translator.translate", "WARNING"):
                 self.assertEqual(translator.translate("привет", "en").engine, "google")
+            self.assertIn("OpenAI refused the API key", translator.fallback)
             self.config["google_fallback"] = False
-            with self.assertRaisesRegex(translate.TranslationError, "401: bad key"):
+            with self.assertRaisesRegex(translate.TranslationError, "refused the API key.*401: API key not valid"):
                 translator.translate("привет", "en")
             self.assertEqual(google.call_count, 1)
 
@@ -339,8 +374,64 @@ class Engines(Base):
     def test_missing_key(self):
         self.config["google_fallback"] = False
         self.config["engine"] = "groq"
-        with self.assertRaisesRegex(translate.TranslationError, "no API key"):
+        with self.assertRaisesRegex(translate.TranslationError, "No API key for Groq yet"):
             translate.Translator(self.config).translate("привет", "en")
+
+    def test_model_chosen_when_none_is_set(self):
+        translator = self.use("groq")
+        self.config.engine("groq")["model"] = ""
+        translator.translate("раз", "en")
+        translator.translate("два", "en")
+        self.assertEqual([(c[0], c[2] and c[2]["model"]) for c in self.calls],
+                         [("/v1/models", None), ("/v1/chat/completions", "a"), ("/v1/chat/completions", "a")])
+
+    def test_errors_say_what_to_do(self):
+        translator = self.use("openai")
+        self.config["google_fallback"] = False
+        for code, words in ((429, "too many requests"), (400, "refused the API key"),
+                            (404, 'does not know the model "m"'),
+                            (503, "having problems")):
+            self.code = code
+            with self.assertRaisesRegex(translate.TranslationError, words):
+                translator.translate(f"привет {code}", "en")
+        self.config.engine("custom").update(base_url="http://127.0.0.1:9/v1")  # nothing listens there
+        self.config["engine"] = "custom"
+        with self.assertRaisesRegex(translate.TranslationError, "Nothing answers at http://127.0.0.1:9/v1"):
+            translator.translate("привет", "en")
+
+    def test_connect_picks_a_model_and_stores_nothing(self):
+        translator = self.use("groq")
+        self.config.engine("groq")["model"] = ""
+        found = translator.connect("groq")
+        self.assertEqual((found.model, found.menu, found.translation.text), ("a", ["a", "b"], "lets rosh"))
+        self.assertEqual(self.config.engine("groq")["model"], "")
+        self.listed = [{"id": "x"}]
+        self.config.engine("groq")["model"] = "m"
+        self.assertIn('"m" is not in the server\'s list', translator.connect("groq").describe())
+
+    def test_connect_rejects_another_engines_key(self):
+        translator = self.use("openai")
+        self.config.engine("openai")["key"] = "sk-ant-api03-x"
+        with self.assertRaisesRegex(translate.TranslationError, "Choose Anthropic Claude"):
+            translator.connect("openai")
+        self.assertEqual(self.calls, [])
+
+    def test_connect_finds_a_local_server(self):
+        translator = self.use("custom")
+        self.config.engine("custom").update(base_url="", model="")
+        with mock.patch.object(translate, "ENGINES", {**translate.ENGINES, "custom": translate.Engine(
+                "Custom", "http://127.0.0.1:9/v1", needs_key=False)}), \
+                mock.patch.object(translate, "LOCAL_SERVERS", (("Nothing", "http://127.0.0.1:9/v1"),
+                                                               ("Ollama", self.url.rstrip("/")))):
+            found = translator.connect("custom")
+            self.assertEqual((found.base_url, found.model), (self.url.rstrip("/"), "a"))
+            self.listed = []
+            with self.assertRaisesRegex(translate.TranslationError, "lists no models"):
+                translator.connect("custom")
+            with mock.patch.object(translate, "LOCAL_SERVERS", ()):
+                with self.assertRaisesRegex(translate.TranslationError, "No local server found.*ollama pull"):
+                    translator.connect("custom")
+        self.assertIn("ollama pull gemma3:4b", translate.no_models_help("http://localhost:11434/v1"))
 
 
 class Settings(Base):

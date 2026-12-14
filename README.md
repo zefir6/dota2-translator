@@ -55,7 +55,9 @@ work the same way; GNOME goes through X11. Those three are untested.
 
 ### First run
 
-Pick a translation engine in the settings window and press **Test translation**. **Show sample lines** helps place
+Pick a translation engine in the settings window. For one with a key, follow the link under it to get a key, paste
+it, and press **Connect and test**: it checks the key, picks a model if you have not, and translates a line. If
+something is wrong it says what, for example a key that belongs to another engine. **Show sample lines** helps place
 the overlay without a match. Closing the window leaves the app running; start it again to get the settings back,
 and use **Quit** at the bottom to stop it.
 
@@ -73,13 +75,22 @@ To remove the app, run `dota-translator uninstall`
 
 Chosen in the settings window, each with its own key, model and server address:
 
-- **Remote APIs:** OpenAI, Gemini, Claude, Groq, OpenRouter, DeepSeek, Mistral.
+- **Remote APIs:** OpenAI, Gemini, Claude, Groq, OpenRouter, DeepSeek, Mistral. Gemini and Groq have free tiers,
+  the easiest start.
 - **Custom / local:** any OpenAI-compatible server (llama-swap, llama.cpp, LM Studio, Ollama, vLLM).
-  The address ends in `/v1`.
+  The address ends in `/v1`. *Connect and test* finds Ollama, LM Studio, llama.cpp and vLLM on their usual ports.
 - **No key:** Google Translate's public endpoint with a Dota slang glossary, then MyMemory when Google
   refuses. Google often does, and MyMemory allows about 5000 characters a day, so an API is better for regular use.
 
-If an API fails, the line goes to the no-key services. Untick that option to keep chat on your own server.
+### Running a model on your own PC
+
+The smallest model that copes with Dota slang in many languages is about 4 billion parameters: **Gemma 3 4B**
+(`ollama pull gemma3:4b`, about 3 GB), or Qwen3 4B Instruct 2507, which is stronger in Chinese. Smaller ones miss the
+slang and break the answer format, so lines fall back to Google. The model shares the PC with Dota: on a graphics card
+with less than about 12 GB, running it on the processor keeps Dota's frame rate, at one to three seconds a line.
+
+If an API fails, the line goes to the no-key services, and the settings window says why. Untick that option to keep
+chat on your own server.
 
 ## Replies
 

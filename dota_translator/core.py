@@ -28,7 +28,8 @@ class Core:
         self.updater = Updater()
         self._closing = threading.Event()
         self.server = None
-        self.problem = ""
+        self.problem = ""             # the app cannot work as set up
+        self.translation_problem = ""  # the last line was not translated, or not by the chosen engine
         self.last_lang = "ru"
         self.sent: deque = deque(maxlen=20)
 
@@ -76,7 +77,7 @@ class Core:
         self.pool.shutdown(wait=False, cancel_futures=True)
 
     def status(self) -> str:
-        return self.problem or self.server.status()
+        return self.problem or self.translation_problem or self.server.status()
 
     def reply_language(self) -> str:
         return self.last_lang if self.config["reply_lang"] == "auto" else self.config["reply_lang"]
@@ -110,10 +111,11 @@ class Core:
         if error:
             log.warning("not translated: %s", error)
             self.overlay.line(row, message.speaker, message.channel, message.text)
-            self.problem = f"Last translation failed: {error}"
+            self.translation_problem = f"Last translation failed: {error}"
             return
-        if self.problem.startswith("Last translation"):
-            self.problem = ""
+        self.translation_problem = ""
+        if result.engine == "google" and self.translator.fallback:
+            self.translation_problem = f"Google Translate is standing in. {self.translator.fallback}"
         lang, known = result.lang, self.config["known"]
         if lang in LANGUAGES and lang != self.config["target"] and lang not in known:
             self.last_lang = lang

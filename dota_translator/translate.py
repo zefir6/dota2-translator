@@ -25,29 +25,62 @@ LANGUAGES = {
 }
 
 
+LOCAL_MODEL = "gemma3:4b"  # small enough to share the PC with Dota, good at slang in many languages
+
+
 @dataclass(frozen=True)
 class Engine:
     label: str
     base_url: str = ""
-    model: str = ""
+    model: str = ""               # used when none is chosen, if the server has it
     kind: str = "openai"
     needs_key: bool = True
-    suggested: tuple = ()  # offered before the server has been asked for its list
+    suggested: tuple = ()         # offered before the server has been asked for its list
+    key_url: str = ""             # where to get a key (or, for a local server, the server)
+    key_prefixes: tuple = ()      # how its keys start, to notice one pasted under the wrong engine
+    note: str = ""
+
+    @property
+    def name(self) -> str:
+        """The label without its "(free tier)"."""
+        return self.label.split(" (")[0]
 
 
 ENGINES = {
-    "google": Engine("Google Translate / MyMemory (free, no key)", kind="google", needs_key=False),
-    "openai": Engine("OpenAI", "https://api.openai.com/v1", suggested=("gpt-6-luna",)),
-    "gemini": Engine("Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai"),
+    "google": Engine("Google Translate / MyMemory (free, no key)", kind="google", needs_key=False,
+                     note="Works without a key, but Google often refuses and MyMemory allows about 5000 characters "
+                          "a day. An API engine is better for regular use; Gemini and Groq have free tiers."),
+    "openai": Engine("OpenAI", "https://api.openai.com/v1", suggested=("gpt-6-luna",),
+                     key_url="https://platform.openai.com/api-keys", key_prefixes=("sk-proj-", "sk-svcacct-"),
+                     note="Paid: add credit to the account first."),
+    "gemini": Engine("Google Gemini (free tier)", "https://generativelanguage.googleapis.com/v1beta/openai",
+                     "gemini-flash-lite-latest", suggested=("gemini-flash-lite-latest", "gemini-flash-latest"),
+                     key_url="https://aistudio.google.com/apikey", key_prefixes=("AIza",),
+                     note="Free with a Google account, within daily limits."),
     "anthropic": Engine("Anthropic Claude", "https://api.anthropic.com/v1", "claude-haiku-5-5", "anthropic",
-                        suggested=("claude-haiku-5-5",)),
-    "groq": Engine("Groq", "https://api.groq.com/openai/v1"),
+                        suggested=("claude-haiku-5-5",), key_url="https://console.anthropic.com/settings/keys",
+                        key_prefixes=("sk-ant-",), note="Paid: add credit to the account first."),
+    "groq": Engine("Groq (free tier)", "https://api.groq.com/openai/v1", key_url="https://console.groq.com/keys",
+                   key_prefixes=("gsk_",), note="Free within rate limits, and very fast."),
     "openrouter": Engine("OpenRouter", "https://openrouter.ai/api/v1", "anthropic/claude-haiku-5.5", suggested=(
-        "anthropic/claude-haiku-5.5", "openai/gpt-6-luna", "deepseek/deepseek-v4.1-flash")),
-    "deepseek": Engine("DeepSeek", "https://api.deepseek.com/v1"),
-    "mistral": Engine("Mistral", "https://api.mistral.ai/v1"),
-    "custom": Engine("Custom / local server (OpenAI-compatible)", "http://localhost:11434/v1", needs_key=False),
+        "anthropic/claude-haiku-5.5", "openai/gpt-6-luna", "deepseek/deepseek-v4.1-flash"),
+        key_url="https://openrouter.ai/keys", key_prefixes=("sk-or-",),
+        note="One key for many companies' models. Paid: add credit first."),
+    "deepseek": Engine("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat", suggested=("deepseek-chat",),
+                       key_url="https://platform.deepseek.com/api_keys", note="Paid, and cheap."),
+    "mistral": Engine("Mistral", "https://api.mistral.ai/v1", "mistral-small-latest",
+                      suggested=("mistral-small-latest",), key_url="https://console.mistral.ai/api-keys",
+                      note="Has a free plan with low limits."),
+    "custom": Engine("Custom / local server (OpenAI-compatible)", "http://localhost:11434/v1", needs_key=False,
+                     suggested=(LOCAL_MODEL,), key_url="https://ollama.com/download",
+                     note=f"Runs on your own PC, nothing leaves it. Easiest: install Ollama, then in a terminal run "
+                          f"\"ollama pull {LOCAL_MODEL}\" (about 3 GB). Press Connect and test: it finds a "
+                          f"running Ollama, LM Studio or llama.cpp by itself."),
 }
+
+# Ports the usual local servers listen on, checked when the custom engine has nothing at its address
+LOCAL_SERVERS = (("Ollama", "http://localhost:11434/v1"), ("LM Studio", "http://localhost:1234/v1"),
+                 ("llama.cpp", "http://localhost:8080/v1"), ("vLLM", "http://localhost:8000/v1"))
 
 PROMPT = """You translate Dota 2 in-game chat into {target}.
 - Write it the way a {target}-speaking Dota player would type it: short, casual, lowercase is fine.
@@ -69,14 +102,14 @@ def suggest_models(engine_id: str, ids: list[str], limit: int = 10) -> list[str]
     chat = [m for m in ids if m not in ours and not _NOT_CHAT.search(m)]
     fast = [m for m in chat if _FAST.search(m)]
     if engine_id == "custom":
-        return fast + [m for m in chat if m not in fast]
+        return ours + fast + [m for m in chat if m not in fast]
     if ours and len(ids) > 150:  # a whole catalogue: everything in it calls itself fast
         return ours
     return (ours + fast or chat)[:limit]
 
 
 class TranslationError(Exception):
-    pass
+    code = None  # the HTTP status, or "refused" / "timeout" when the server could not be reached
 
 
 @dataclass(frozen=True)
@@ -108,7 +141,13 @@ def _request(url, headers=None, body=None, timeout=10.0):
         err.code = e.code
         raise err from e
     except (OSError, ValueError) as e:
-        raise TranslationError(str(getattr(e, "reason", e)) or type(e).__name__) from e
+        reason = getattr(e, "reason", e)
+        err = TranslationError(str(reason) or type(reason).__name__)
+        if isinstance(reason, ConnectionRefusedError):
+            err.code = "refused"
+        elif isinstance(reason, TimeoutError):
+            err.code = "timeout"
+        raise err from e
 
 
 # ---- language hints -------------------------------------------------------------------------
@@ -134,6 +173,99 @@ def needs_translation(text: str) -> bool:
     """False for lines every player reads already: numbers, punctuation, 'gg wp'."""
     words = re.findall(r"[^\W\d_]+", text.lower())
     return any(w not in _UNIVERSAL for w in words)
+
+
+# ---- keys and errors, in words a player understands ---------------------------------------
+
+def clean_key(text: str) -> str:
+    """The key out of whatever was pasted: quotes, "Bearer ", "OPENAI_API_KEY=", line breaks."""
+    text = text.strip().strip("\"'`")
+    text = re.sub(r"^(?:[A-Za-z_][\w-]*\s*[:=]\s*)?[\"'`]?(?:bearer\s+)?", "", text, flags=re.I)
+    return re.sub(r"\s+", "", text).strip("\"'`;,")
+
+
+def key_engine(key: str) -> str | None:
+    """The engine a key belongs to, when its start says so."""
+    found = [(len(p), engine_id) for engine_id, e in ENGINES.items() for p in e.key_prefixes if key.startswith(p)]
+    return max(found)[1] if found else None
+
+
+def wrong_key(engine_id: str, key: str) -> str:
+    """A warning when the key is clearly another engine's, else ""."""
+    owner = key_engine(key)
+    if owner and owner != engine_id and ENGINES[engine_id].needs_key:
+        return (f"This looks like a key for {ENGINES[owner].name}, not for {ENGINES[engine_id].name}. "
+                f"Choose {ENGINES[owner].name} as the engine.")
+    return ""
+
+
+def explain(error: TranslationError, engine_id: str, base: str = "", model: str = "") -> TranslationError:
+    """The same error, saying what to do about it. The server's own words stay at the end."""
+    name, code, local = ENGINES[engine_id].name, error.code, engine_id == "custom"
+    if code == "refused":
+        text = (f"Nothing answers at {base}. Start your local server (Ollama, LM Studio…), or check the address."
+                if local else f"Cannot reach {name}. Check the internet connection.")
+    elif code == "timeout":
+        text = (f"The server at {base} took too long. The model may still be loading: try again in a minute."
+                if local else f"{name} took too long to answer. Try again, or pick a smaller model.")
+    elif code in (401, 403) or (code == 400 and re.search(r"api.?key", str(error), re.I)):  # Gemini says 400
+        text = (f"{name} refused the API key. Check that you copied all of it, with nothing extra, "
+                f"and that the account is active.")
+    elif code == 402:
+        text = f"The {name} account has no credit left."
+    elif code == 429:
+        text = f"{name} says too many requests, or no credit left. Wait a minute, or check the account's limits."
+    elif code == 404:
+        text = (f"{name} does not know the model \"{model}\". Press Connect and test to pick one from its list."
+                if model else f"Nothing found at {base}. The address usually ends in /v1.")
+    elif isinstance(code, int) and code >= 500:
+        text = f"{name} is having problems right now. Try again later."
+    else:
+        return error
+    err = TranslationError(f"{text} ({error})")
+    err.code = code
+    return err
+
+
+@dataclass(frozen=True)
+class Connected:
+    model: str
+    base_url: str            # where it was found; differs from the stored one when a local server was found
+    menu: list               # models to offer
+    translation: "Translation"
+    seconds: float
+    note: str = ""
+
+    def describe(self) -> str:
+        about = f"{self.seconds:.1f} s" + (f", {self.model}" if self.model else "")
+        text = f"Works. го рошан после драки → {self.translation.text}   ({about})"
+        return f"{text}\n{self.note}" if self.note else text
+
+
+def find_local_servers(timeout: float = 1.0) -> list[tuple[str, str, list]]:
+    """(name, address, model ids) of the local servers that answer, in LOCAL_SERVERS order."""
+    found = [None] * len(LOCAL_SERVERS)
+
+    def probe(i, name, url):
+        try:
+            data = _request(f"{url}/models", timeout=timeout)
+            found[i] = (name, url, sorted(str(m["id"]) for m in (data.get("data") or []) if m.get("id")))
+        except (TranslationError, AttributeError, TypeError):
+            pass
+    threads = [threading.Thread(target=probe, args=(i, *s), daemon=True) for i, s in enumerate(LOCAL_SERVERS)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout + 1)
+    return [f for f in found if f]
+
+
+def no_models_help(base: str) -> str:
+    if ":11434" in base:
+        return f"Ollama is running but has no models yet. In a terminal, run: ollama pull {LOCAL_MODEL}"
+    if ":1234" in base:
+        return "LM Studio is running but has no model loaded. Load one in LM Studio first."
+    return "The server lists no models. Load one in it first."
 
 
 # ---- glossary (for Google, which does not know the slang) -------------------------------------
@@ -246,7 +378,9 @@ class Translator:
         self._context: deque = deque(maxlen=6)
         self._accepted: dict = {}  # (url, model) -> which set of optional parameters it takes
         self._google_blocked = 0.0  # no Google requests until then
+        self._picked: dict = {}  # (engine, address) -> model chosen from the server's list, when none is set
         self._lock = threading.Lock()
+        self.fallback = ""  # why the last line went to Google instead of the chosen engine, "" if it did not
 
     def translate(self, text: str, target: str, remember: bool = True) -> Translation:
         engine_id = self.config["engine"] if self.config["engine"] in ENGINES else "google"
@@ -267,6 +401,9 @@ class Translator:
             log.warning("%s failed (%s), using Google Translate", engine_id, e)
             out, lang = self._run("google", text, target, context)
             engine_id, fell_back = "google", True
+            self.fallback = str(e)
+        if not fell_back:
+            self.fallback = ""
         lang = (script_language(text) if not lang else lang.lower().replace("_", "-").split("-")[0]) or ""
         result = Translation(out, lang, engine_id)
         if not fell_back:
@@ -276,19 +413,55 @@ class Translator:
                     self._cache.popitem(last=False)
         return result
 
-    def test(self, engine_id: str) -> Translation:
+    def test(self, engine_id: str, **override) -> Translation:
         """One real request to this engine, with no cache and no fallback."""
-        out, lang = self._run(engine_id, "го рошан после драки", self.config["target"], [])
+        out, lang = self._run(engine_id, "го рошан после драки", self.config["target"], [], override)
         return Translation(out, lang, engine_id)
 
-    def _run(self, engine_id, text, target, context):
+    def connect(self, engine_id: str) -> Connected:
+        """What the Connect button does: find the server, choose a model if none is set, translate one line.
+        Changes no settings: the caller stores what it returns."""
+        started = time.monotonic()
+        if ENGINES[engine_id].kind == "google":
+            return Connected("", "", [], self.test(engine_id), time.monotonic() - started)
+        engine, stored = ENGINES[engine_id], self.config.engine(engine_id)
+        base = (stored["base_url"] or engine.base_url).rstrip("/")
+        warning = wrong_key(engine_id, clean_key(stored["key"]))
+        if warning:
+            raise TranslationError(warning)
+        try:
+            ids = self.models(engine_id)
+        except TranslationError as e:
+            if engine_id == "custom" and e.code in ("refused", "timeout"):
+                found = find_local_servers()
+                if not found:
+                    raise TranslationError(f"No local server found at {base}, nor at the usual places. Install Ollama "
+                                           f"from ollama.com, then in a terminal run: ollama pull {LOCAL_MODEL}") from e
+                _name, base, ids = next((f for f in found if f[2]), found[0])
+            elif e.code in (404, 405) and (stored["model"] or engine.model):
+                ids = []  # the server does not list its models; try the one set
+            else:
+                raise
+        menu = suggest_models(engine_id, ids)
+        model, note = stored["model"], ""
+        if model and ids and model not in ids:
+            note = f"\"{model}\" is not in the server's list, but it answered."
+        if not model:
+            model = engine.model if engine.model and (not ids or engine.model in ids) else (menu or [""])[0]
+        if not model:
+            raise TranslationError(no_models_help(base) if engine_id == "custom" else
+                                   f"{engine.name} lists no models for translating text.")
+        translation = self.test(engine_id, base_url=base, model=model)
+        return Connected(model, base, menu, translation, time.monotonic() - started, note)
+
+    def _run(self, engine_id, text, target, context, override=None):
         if ENGINES[engine_id].kind == "google":
             return self._run_google(text, target)
         system = PROMPT.format(target=LANGUAGES.get(target, target))
         user = f"Message to translate:\n{text}"
         if context:
             user = "Earlier chat, for context only:\n" + "\n".join(context) + "\n\n" + user
-        return parse_reply(self._ask(engine_id, system, user))
+        return parse_reply(self._ask(engine_id, system, user, override or {}))
 
     def _run_google(self, text, target):
         """Google, or MyMemory while Google is refusing us."""
@@ -312,29 +485,54 @@ class Translator:
                 return out, lang
         return service(text, target, source)
 
-    def _endpoint(self, engine_id):
-        engine, stored = ENGINES[engine_id], self.config.engine(engine_id)
+    def _endpoint(self, engine_id, override=None):
+        engine, stored = ENGINES[engine_id], {**self.config.engine(engine_id), **(override or {})}
         base = (stored["base_url"] or engine.base_url).rstrip("/")
+        key = clean_key(stored["key"])
         if not base.startswith(("http://", "https://")):
-            raise TranslationError("the server address must start with http:// or https://")
-        if engine.needs_key and not stored["key"]:
-            raise TranslationError(f"no API key set for {engine.label}")
+            raise TranslationError("The server address must start with http:// or https://")
+        if engine.needs_key and not key:
+            raise TranslationError(f"No API key for {engine.name} yet. Get one with the link in the settings "
+                                   f"and paste it there.")
         headers = {}
         if engine.kind == "anthropic":
-            headers = {"x-api-key": stored["key"], "anthropic-version": "2023-06-01"}
-        elif stored["key"]:
-            headers = {"Authorization": f"Bearer {stored['key']}"}
-        return engine, base, headers, stored["model"] or engine.model
+            headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
+        elif key:
+            headers = {"Authorization": f"Bearer {key}"}
+        return engine, base, headers, stored["model"]
 
     def models(self, engine_id: str) -> list[str]:
         _engine, base, headers, _model = self._endpoint(engine_id)
-        data = _request(f"{base}/models", headers)
-        return sorted(str(m["id"]).removeprefix("models/") for m in data.get("data", []) if m.get("id"))
+        timeout = 30 if engine_id == "custom" else 10
+        try:
+            data = _request(f"{base}/models", headers, timeout=timeout)
+        except TranslationError as e:
+            raise explain(e, engine_id, base) from e
+        items = data.get("data") if isinstance(data, dict) else None
+        return sorted(str(m["id"]).removeprefix("models/") for m in items or [] if isinstance(m, dict) and m.get("id"))
 
-    def _ask(self, engine_id, system, user):
-        engine, base, headers, model = self._endpoint(engine_id)
-        if not model:
-            raise TranslationError("no model chosen")
+    def _model(self, engine_id, base):
+        """The engine's usual model, or else the first suggestion from the server's list, asked once."""
+        engine = ENGINES[engine_id]
+        if engine.model:
+            return engine.model
+        if (engine_id, base) not in self._picked:
+            menu = suggest_models(engine_id, self.models(engine_id))
+            if not menu:
+                raise TranslationError(no_models_help(base) if engine_id == "custom" else
+                                       f"{engine.name} lists no models for translating text.")
+            self._picked[engine_id, base] = menu[0]
+        return self._picked[engine_id, base]
+
+    def _ask(self, engine_id, system, user, override=None):
+        engine, base, headers, model = self._endpoint(engine_id, override)
+        model = model or self._model(engine_id, base)
+        try:
+            return self._call(engine_id, engine, base, headers, model, system, user)
+        except TranslationError as e:
+            raise explain(e, engine_id, base, model) from e
+
+    def _call(self, engine_id, engine, base, headers, model, system, user):
         timeout = 60 if engine_id == "custom" else 12  # a local server may have to load the model first
         if engine.kind == "anthropic":
             data = _request(f"{base}/messages", headers, {
