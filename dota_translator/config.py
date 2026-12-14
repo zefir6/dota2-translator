@@ -35,7 +35,7 @@ DEFAULTS = {
     "auto_position": True,    # above the game's own chat; x and y are for doing it by hand
     "x": 27,                  # % of the screen from the left
     "y": 36,                  # % of the screen from the bottom
-    "auto_duration": True,    # as long as the game's own chat; duration is for doing it by hand
+    "auto_duration": True,    # 1.8 times as long as the game's own chat; duration is for doing it by hand
     "duration": 14,
     "max_lines": 6,
 }

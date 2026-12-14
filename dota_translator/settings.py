@@ -81,7 +81,8 @@ class SettingsWindow(Gtk.ApplicationWindow):
         strip.set_size_request(-1, 84)  # room for the largest size, so the window does not jump
         strip.pack_start(self.preview, True, True, 0)
         self._wide(strip)
-        self._check(f"Keep lines as long as Dota's own chat does ({app.overlay.chat.fade:g} seconds)", "auto_duration",
+        self._check((f"Keep lines a little longer than Dota's own chat: {hud.DURATION_FACTOR:g} × "
+                     f"{app.overlay.chat.fade:g} = {hud.auto_seconds(app.overlay.chat):g} seconds"), "auto_duration",
                     self._placed)
         self.time_rows = self._scale("Seconds on screen", "duration")
         self._check("Show the original next to the translation", "show_original")

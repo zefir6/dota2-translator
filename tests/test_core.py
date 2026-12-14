@@ -193,7 +193,9 @@ class ChatPosition(Base):
         self.assertEqual(fade(), 12)
         launch.write_text('"LaunchOptions" "-novid +dota_hud_chat_fade_time 20"')
         self.assertEqual(fade(), 20)
-        self.assertEqual(hud.seconds_on_screen(self.config, hud.ChatBox(fade=20)), 20)
+        self.assertEqual(hud.seconds_on_screen(self.config, hud.ChatBox(fade=20)), 36)
+        self.assertEqual(hud.seconds_on_screen(self.config, hud.ChatBox(fade=7)), 12.6)
+        self.assertEqual(hud.seconds_on_screen(self.config, hud.ChatBox(fade=200)), 300)
         self.config["auto_duration"] = False
         self.assertEqual(hud.seconds_on_screen(self.config, hud.ChatBox(fade=20)), 14)
 

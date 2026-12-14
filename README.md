@@ -125,8 +125,9 @@ Translations appear just above Dota's own chat. No Dota setting moves that chat,
 stylesheet in Dota's data files and scaled to your screen. To place the overlay yourself, untick
 *Place it just above Dota's own chat* in the settings, then drag the sliders or type exact values.
 
-Lines stay as long as they do in Dota's chat: 7 seconds, or what you set `dota_hud_chat_fade_time` to in
-`autoexec.cfg` or the launch options. This too can be set by hand instead.
+Lines stay 1.8 times as long as they do in Dota's chat, since a translation arrives a little later and there is more
+to read: 12.6 seconds with Dota's usual 7, longer if you set `dota_hud_chat_fade_time` higher in `autoexec.cfg` or the
+launch options. This too can be set by hand instead.
 
 ## Limits
 
