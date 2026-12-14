@@ -4,7 +4,8 @@ from gi.repository import GLib, Gtk, Pango
 
 from . import hud
 from .overlay import sized
-from .translate import ENGINES, LANGUAGES, TranslationError, suggest_models
+from .translate import ENGINES, LANGUAGES, TranslationError, clean_key, find_local_servers, no_models_help, \
+    wrong_key
 
 
 class SettingsWindow(Gtk.ApplicationWindow):
@@ -28,25 +29,26 @@ class SettingsWindow(Gtk.ApplicationWindow):
         self._add("Languages I read", self.known)
         self._combo("Reply in", "reply_lang", {"auto": "Same language they last used", **LANGUAGES})
         self._combo("Engine", "engine", {k: e.label for k, e in ENGINES.items()}, self._show_engine)
+        self.note = self._wide(Gtk.Label(xalign=0, wrap=True, max_width_chars=60, selectable=True))
+        self.note.get_style_context().add_class("dim-label")
+        self.link = self._wide(Gtk.LinkButton(uri="https://example.com", halign=Gtk.Align.START))
 
         self.url = Gtk.Entry(hexpand=True)
         self.key = Gtk.Entry(hexpand=True, visibility=False, input_purpose=Gtk.InputPurpose.PASSWORD)
         self.model = Gtk.ComboBoxText.new_with_entry()
         self.model.set_hexpand(True)
-        fetch = Gtk.Button(label="List models")
-        fetch.connect("clicked", self._fetch_models)
-        model_box = Gtk.Box(spacing=6)
-        model_box.pack_start(self.model, True, True, 0)
-        model_box.pack_start(fetch, False, False, 0)
-        self.engine_rows = [*self._add("Server address", self.url), *self._add("API key", self.key),
-                            *self._add("Model", model_box)]
+        self.key_rows = self._add("API key", self.key)
+        self.model_rows = self._add("Model", self.model)
+        self.other_address = self._wide(Gtk.CheckButton(label="Use a different server address (a proxy, for example)"))
+        self.other_address.connect("toggled", lambda *_: self._loading or self._show_engine(keep_result=True))
+        self.url_rows = self._add("Server address", self.url)
         for widget, field in ((self.url, "base_url"), (self.key, "key"), (self.model.get_child(), "model")):
             widget.connect("changed", self._engine_changed, field)
-        self.engine_rows.append(self._check("If the engine fails, send the line to Google Translate instead",
-                                            "google_fallback"))
-        test = Gtk.Button(label="Test translation", halign=Gtk.Align.START)
-        test.connect("clicked", self._test)
-        self._wide(test)
+        self.fallback = self._check("If the engine fails, send the line to Google Translate instead",
+                                    "google_fallback")
+        self.test_button = Gtk.Button(halign=Gtk.Align.START)
+        self.test_button.connect("clicked", self._test)
+        self._wide(self.test_button)
         self.result = Gtk.Label(xalign=0, wrap=True, max_width_chars=60, selectable=True)
         self._wide(self.result)
 
@@ -191,29 +193,61 @@ class SettingsWindow(Gtk.ApplicationWindow):
         else:
             self.app.core.check_updates()
 
-    def _show_engine(self):
+    def _show_engine(self, keep_result=False):
         engine_id = self.config["engine"]
-        stored = self.config.engine(engine_id)
+        engine, stored = ENGINES[engine_id], self.config.engine(engine_id)
+        hosted, local = engine_id not in ("google", "custom"), engine_id == "custom"
         self._loading = True
         self.url.set_text(stored["base_url"])
-        self.url.set_placeholder_text(ENGINES[engine_id].base_url)
+        self.url.set_placeholder_text(engine.base_url)
         self.key.set_text(stored["key"])
-        self.key.set_placeholder_text("" if ENGINES[engine_id].needs_key else "if the server needs one")
+        self.key.set_placeholder_text("paste it here" if engine.needs_key else "only if the server needs one")
         self.model.remove_all()
-        for model in ENGINES[engine_id].suggested:
+        for model in engine.suggested:
             self.model.append_text(model)
         self.model.get_child().set_text(stored["model"])
-        self.model.get_child().set_placeholder_text(ENGINES[engine_id].model or "press List models")
+        self.model.get_child().set_placeholder_text(engine.model or "chosen when you press Connect and test")
+        if not keep_result:
+            self.other_address.set_active(bool(stored["base_url"]))
         self._loading = False
-        suggested = ENGINES[engine_id].suggested
-        self.result.set_text("Suggested models: " + ", ".join(suggested) if suggested else "")
-        for widget in self.engine_rows:
-            widget.set_visible(engine_id != "google")
+        self.note.set_text(engine.note)
+        if engine.key_url:
+            self.link.set_uri(engine.key_url)
+            self.link.set_label("Get Ollama" if local else f"Get an API key from {engine.name}")
+        self.test_button.set_label("Test translation" if engine_id == "google" else "Connect and test")
+        shown = {self.link: bool(engine.key_url), self.other_address: hosted, self.fallback: engine_id != "google"}
+        shown.update(dict.fromkeys(self.key_rows + self.model_rows, engine_id != "google"))
+        shown.update(dict.fromkeys(self.url_rows, local or (hosted and self.other_address.get_active())))
+        for widget, visible in shown.items():
+            widget.set_visible(visible)
+        if keep_result:
+            return
+        self.result.set_text(wrong_key(engine_id, clean_key(stored["key"])))
+        if local and not stored["base_url"]:
+            self._background(find_local_servers, self._found_local)
+
+    def _found_local(self, found):
+        if self.config["engine"] != "custom":
+            return ""
+        if not found:
+            return "No local server is running yet."
+        name, url, ids = next((f for f in found if f[2]), found[0])
+        if not ids:
+            return no_models_help(url)
+        if url != ENGINES["custom"].base_url:
+            self.url.set_text(url)  # saved by the "changed" handler
+        return f"Found {name} with {len(ids)} model{'s' * (len(ids) != 1)}. Press Connect and test."
 
     def _engine_changed(self, entry, field):
-        if not self._loading:
-            self.config.engine(self.config["engine"])[field] = entry.get_text().strip()
-            self.config.save()
+        if self._loading:
+            return
+        engine_id = self.config["engine"]
+        value = entry.get_text().strip()
+        if field == "key":
+            value = clean_key(value)
+            self.result.set_text(wrong_key(engine_id, value))
+        self.config.engine(engine_id)[field] = value
+        self.config.save()
 
     def _background(self, work, done):
         self.result.set_text("Working…")
@@ -228,24 +262,23 @@ class SettingsWindow(Gtk.ApplicationWindow):
             GLib.idle_add(lambda: self.result.set_text(f"Failed: {error}" if error else done(value)) and False)
         threading.Thread(target=run, daemon=True).start()
 
-    def _fetch_models(self, _button):
-        engine_id = self.config["engine"]
-
-        def done(ids):
-            models = suggest_models(engine_id, ids)
-            if engine_id == self.config["engine"]:
-                current = self.model.get_child().get_text()
-                self._loading = True
-                self.model.remove_all()
-                for model in models:
-                    self.model.append_text(model)
-                self.model.get_child().set_text(current)
-                self._loading = False
-            return f"Showing {len(models)} of {len(ids)} models. You can type any other name."
-        self._background(lambda: self.app.core.translator.models(engine_id), done)
-
     def _test(self, _button):
         engine_id = self.config["engine"]
-        started = GLib.get_monotonic_time()
-        self._background(lambda: self.app.core.translator.test(engine_id), lambda r:
-                         f"го рошан после драки → {r.text}   ({(GLib.get_monotonic_time() - started) / 1e6:.1f} s)")
+
+        def done(found):
+            if engine_id != self.config["engine"]:
+                return found.describe()
+            stored = self.config.engine(engine_id)
+            if found.base_url and found.base_url != (stored["base_url"] or ENGINES[engine_id].base_url).rstrip("/"):
+                self.url.set_text(found.base_url)  # a local server found somewhere else
+            current = self.model.get_child().get_text()
+            self._loading = True
+            self.model.remove_all()
+            for model in found.menu:
+                self.model.append_text(model)
+            self.model.get_child().set_text(current)
+            self._loading = False
+            if found.model and found.model != stored["model"]:
+                self.model.get_child().set_text(found.model)
+            return found.describe()
+        self._background(lambda: self.app.core.translator.connect(engine_id), done)

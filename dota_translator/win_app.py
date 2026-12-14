@@ -6,13 +6,14 @@ import re
 import threading
 import time
 import tkinter as tk
+import webbrowser
 import urllib.request
 from tkinter import font as tkfont
 from tkinter import ttk
 
 from . import hud, update, win32
 from .core import Core
-from .translate import ENGINES, LANGUAGES, suggest_models
+from .translate import ENGINES, LANGUAGES, clean_key, find_local_servers, no_models_help, wrong_key
 
 log = logging.getLogger(__name__)
 CLEAR = "#010101"  # drawn as a hole; near black, so the text outline blends into it
@@ -189,21 +190,25 @@ class Settings:
         self.known.set(", ".join(self.config["known"]))
         self._combo("Reply in", "reply_lang", {"auto": "Same language they last used", **LANGUAGES})
         self._combo("Engine", "engine", {k: e.label for k, e in ENGINES.items()}, self._show_engine)
-        start = self._row
-        self.fields = {"base_url": self._entry("Server address", lambda: self._engine_changed("base_url")),
-                       "key": self._entry("API key", lambda: self._engine_changed("key"), show="•"),
+        self.note = self._wide(ttk.Label(self.grid, wraplength=520, foreground="#666666"))
+        self.link = self._wide(ttk.Label(self.grid, foreground="#0066cc", cursor="hand2", font=("Segoe UI", 9,
+                                                                                            "underline")))
+        self.link.bind("<Button-1>", lambda _event: webbrowser.open(ENGINES[self.config["engine"]].key_url))
+        self.fields = {"key": self._entry("API key", lambda: self._engine_changed("key"), show="•"),
                        "model": tk.StringVar(self.window)}
-        box = ttk.Frame(self.grid)
-        self.model = ttk.Combobox(box, textvariable=self.fields["model"])
-        self.model.pack(side="left", fill="x", expand=True)
-        ttk.Button(box, text="List models", command=self._fetch_models).pack(side="left", padx=(6, 0))
+        self.key_rows = self.grid.grid_slaves(row=self._row - 1)
+        self.model = ttk.Combobox(self.grid, textvariable=self.fields["model"])
         self.fields["model"].trace_add("write", lambda *_: self._engine_changed("model"))
-        self._add("Model", box)
-        self.hint = self._wide(ttk.Label(self.grid, wraplength=520, foreground="#666666"))
-        self._check("If the engine fails, send the line to Google Translate instead", "google_fallback")
-        self.engine_rows = [child for child in self.grid.winfo_children()
-                            if start <= int(child.grid_info()["row"]) < self._row]
-        self._wide(ttk.Button(self.grid, text="Test translation", command=self._test))
+        self._add("Model", self.model)
+        self.model_rows = self.grid.grid_slaves(row=self._row - 1)
+        self.other_address = tk.BooleanVar(self.window)
+        self.other_check = self._wide(ttk.Checkbutton(
+            self.grid, text="Use a different server address (a proxy, for example)", variable=self.other_address,
+            command=lambda: self._show_engine(keep_result=True)))
+        self.fields["base_url"] = self._entry("Server address", lambda: self._engine_changed("base_url"))
+        self.url_rows = self.grid.grid_slaves(row=self._row - 1)
+        self.fallback = self._check("If the engine fails, send the line to Google Translate instead", "google_fallback")
+        self.test_button = self._wide(ttk.Button(self.grid, command=self._test))
         self.result = self._wide(ttk.Label(self.grid, wraplength=520))
 
         self._page("Overlay")
@@ -328,7 +333,7 @@ class Settings:
                 after()
         button = ttk.Checkbutton(self.grid, text=text, variable=value, command=changed)
         button.value = value  # Tk drops a variable nobody holds
-        self._wide(button)
+        return self._wide(button)
 
     # ---- behaviour
     def _set(self, field, value):
@@ -353,28 +358,59 @@ class Settings:
         else:
             self.core.check_updates()
 
-    def _show_engine(self):
+    def _show_engine(self, keep_result=False):
         engine_id = self.config["engine"]
         engine, stored = ENGINES[engine_id], self.config.engine(engine_id)
+        hosted, local = engine_id not in ("google", "custom"), engine_id == "custom"
         self._loading = True
         for field, value in self.fields.items():
             value.set(stored[field])
+        if not keep_result:
+            self.other_address.set(bool(stored["base_url"]))
         self._loading = False
         self.model.configure(values=engine.suggested)
-        hint = f"Empty address: {engine.base_url}"
-        if engine.model:
-            hint += f"\nEmpty model: {engine.model}"
-        if engine.suggested:
-            hint += "\nSuggested models: " + ", ".join(engine.suggested)
-        self.hint.configure(text=hint)
-        self.result.configure(text="")
-        for widget in self.engine_rows:
-            widget.grid_remove() if engine_id == "google" else widget.grid()
+        note = engine.note
+        if engine_id != "google":
+            if engine.model:
+                note += f"\nWith no model set: {engine.model}."
+            elif not stored["model"]:
+                note += "\nWith no model set, Connect and test picks one."
+        self.note.configure(text=note)
+        self.link.configure(text="Get Ollama" if local else f"Get an API key from {engine.name}")
+        self.test_button.configure(text="Test translation" if engine_id == "google" else "Connect and test")
+        shown = {self.link: bool(engine.key_url), self.other_check: hosted, self.fallback: engine_id != "google"}
+        shown.update(dict.fromkeys(self.key_rows + self.model_rows, engine_id != "google"))
+        shown.update(dict.fromkeys(self.url_rows, local or (hosted and self.other_address.get())))
+        for widget, visible in shown.items():
+            widget.grid() if visible else widget.grid_remove()
+        if keep_result:
+            return
+        self.result.configure(text=wrong_key(engine_id, clean_key(stored["key"])))
+        if local and not stored["base_url"]:
+            self._background(find_local_servers, self._found_local)
+
+    def _found_local(self, found):
+        if self.config["engine"] != "custom":
+            return ""
+        if not found:
+            return "No local server is running yet."
+        name, url, ids = next((f for f in found if f[2]), found[0])
+        if not ids:
+            return no_models_help(url)
+        if url != ENGINES["custom"].base_url:
+            self.fields["base_url"].set(url)  # saved by its trace
+        return f"Found {name} with {len(ids)} model{'s' * (len(ids) != 1)}. Press Connect and test."
 
     def _engine_changed(self, field):
-        if not self._loading:
-            self.config.engine(self.config["engine"])[field] = self.fields[field].get().strip()
-            self.config.save()
+        if self._loading:
+            return
+        engine_id = self.config["engine"]
+        value = self.fields[field].get().strip()
+        if field == "key":
+            value = clean_key(value)
+            self.result.configure(text=wrong_key(engine_id, value))
+        self.config.engine(engine_id)[field] = value
+        self.config.save()
 
     def _background(self, work, done):
         self.result.configure(text="Working…")
@@ -390,20 +426,20 @@ class Settings:
                 self.app.call(show, None, str(e) or type(e).__name__)
         threading.Thread(target=run, daemon=True).start()
 
-    def _fetch_models(self):
+    def _test(self):
         engine_id = self.config["engine"]
 
-        def done(ids):
-            models = suggest_models(engine_id, ids)
+        def done(found):
             if engine_id == self.config["engine"]:
-                self.model.configure(values=models)
-            return f"Showing {len(models)} of {len(ids)} models. You can type any other name."
-        self._background(lambda: self.core.translator.models(engine_id), done)
-
-    def _test(self):
-        engine_id, started = self.config["engine"], time.monotonic()
-        self._background(lambda: self.core.translator.test(engine_id), lambda r:
-                         f"го рошан после драки → {r.text}   ({time.monotonic() - started:.1f} s)")
+                stored = self.config.engine(engine_id)
+                if found.base_url and found.base_url != (stored["base_url"] or ENGINES[engine_id].base_url).rstrip("/"):
+                    self.fields["base_url"].set(found.base_url)  # a local server found somewhere else
+                if found.menu:
+                    self.model.configure(values=found.menu)
+                if found.model and found.model != stored["model"]:
+                    self.fields["model"].set(found.model)
+            return found.describe()
+        self._background(lambda: self.core.translator.connect(engine_id), done)
 
 
 class App:
