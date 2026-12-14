@@ -320,6 +320,23 @@ def server_command(server: Path, model: Path, port: int, device: str, gpu: Gpu |
     return command + ["--device", "none", "-ngl", "0"]
 
 
+_PACKAGES = {"libgomp.so.1": ("libgomp", "libgomp1"), "libvulkan.so.1": ("vulkan-loader", "libvulkan1"),
+             "libssl.so.3": ("openssl-libs", "libssl3"), "libcrypto.so.3": ("openssl-libs", "libssl3")}
+
+
+def failure(log_text: str, code) -> str:
+    """Why llama-server stopped, in words that say what to do when it is a missing system library."""
+    missing = re.search(r"error while loading shared libraries: (\S+?):", log_text)
+    if missing:
+        lib = missing.group(1)
+        fedora, debian = _PACKAGES.get(lib, (lib, lib))
+        return (f"llama.cpp needs {lib}, which this system lacks. Install it (Fedora, Bazzite: "
+                f"sudo dnf install {fedora} or rpm-ostree install {fedora}; Debian, Ubuntu: sudo apt install "
+                f"{debian}), then press Start again.")
+    tail = log_text.strip().splitlines()[-3:]
+    return "llama-server stopped: " + (" / ".join(tail) or f"code {code}")
+
+
 def _below_dota():
     """In the child, before llama-server starts: low priority, and gone when the app is."""
     os.nice(10)
@@ -543,8 +560,8 @@ class LocalModel:
             if self._process is not process:
                 raise Stopped()
             if process.poll() is not None:
-                tail = logfile.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-3:]
-                raise TranslationError("llama-server stopped: " + (" / ".join(tail) or f"code {process.returncode}"))
+                raise TranslationError(failure(logfile.read_text(encoding="utf-8", errors="replace"),
+                                               process.returncode))
             try:
                 if _request(f"{url}/health", timeout=2).get("status") == "ok":
                     self.url = f"{url}/v1"

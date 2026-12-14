@@ -146,6 +146,12 @@ class Advice(unittest.TestCase):
         self.assertEqual(cpu[cpu.index("-t") + 1], "8")
         self.assertEqual([local.threads(n) for n in (1, 4, 12, 64)], [2, 2, 6, 8])
 
+    def test_missing_library_is_named(self):
+        text = ("./llama-server: error while loading shared libraries: libgomp.so.1: "
+                "cannot open shared object file: No such file or directory\n")
+        self.assertIn("sudo dnf install libgomp", local.failure(text, 127))
+        self.assertEqual(local.failure("a\nb\nc\nd\n", 1), "llama-server stopped: b / c / d")
+
 
 class Files(BaseHTTPRequestHandler):
     """Serves test.files, honouring Range; counts requests."""
