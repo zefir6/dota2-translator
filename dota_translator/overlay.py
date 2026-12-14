@@ -1,5 +1,6 @@
 """The click-through text over the game, and the box for typing a reply."""
 import time
+from datetime import datetime
 
 import cairo
 import gi
@@ -75,6 +76,9 @@ def _place(window: Gtk.Window, x: int, y: int):
         window.move(x, _screen_size()[1] - y - window.get_size()[1])
 
 
+HISTORY_SECONDS = 20  # the history panel hides itself after this
+
+
 def sized(markup: str, points: float) -> str:
     return f'<span size="{int(points * 1000)}">{markup}</span>'
 
@@ -84,9 +88,15 @@ class Overlay:
         self.config, self.chat = config, hud.ChatBox()
         self._rows: dict[int, tuple[Gtk.Label, str, float]] = {}
         self._next = 0
+        self._history_until = 0.0  # while shown, the history panel takes the live lines' place
         self.window = _float_window("dota-translator", keyboard=False)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        self.window.add(self.box)
+        self.past = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        outer.pack_start(self.past, False, False, 0)
+        outer.pack_start(self.box, False, False, 0)
+        self.window.add(outer)
+        outer.show()
         self.box.show()
         self.window.connect("realize", self._click_through)
         self.window.connect("size-allocate", self._click_through)
@@ -104,6 +114,40 @@ class Overlay:
         if note:
             body += f' <span weight="normal" alpha="75%" size="88%">({esc(note)})</span>'
         return self._put(row, f'{tag}<span foreground="{colour}">{esc(name)}</span>: {body}')
+
+    @property
+    def showing_history(self) -> bool:
+        return self._history_until > 0
+
+    def history(self, entries):
+        """Lines shown earlier, oldest first: (time, speaker or None for ours, channel, text, note)."""
+        esc = GLib.markup_escape_text
+        for child in self.past.get_children():
+            child.destroy()
+        lines = ['<span foreground="#f0b44c">Recent translations</span>']
+        for when, speaker, channel, text, note in entries:
+            stamp = f'<span weight="normal" alpha="70%">{datetime.fromtimestamp(when):%H:%M}</span> '
+            where = "Allies" if channel == "team" else "All"
+            if speaker is None:
+                who = f'<span foreground="#f0b44c">[You to {where}]</span>'
+            else:
+                tag = "[Allies] " if channel == "team" else ""
+                who = f'{tag}<span foreground="{speaker[1]}">{esc(speaker[0])}</span>'
+            body = esc(text)
+            if note:
+                body += f' <span weight="normal" alpha="75%" size="88%">({esc(note)})</span>'
+            lines.append(f"{stamp}{who}: {body}")
+        for markup in lines:
+            label = Gtk.Label(xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
+            label.get_style_context().add_class("dt-line")
+            label.dt_markup = markup
+            self.past.pack_start(label, False, False, 0)
+        self._history_until = time.monotonic() + HISTORY_SECONDS
+        self.refresh()
+
+    def hide_history(self):
+        self._history_until = 0.0
+        self.refresh()
 
     def notice(self, text: str):
         self._put(None, f'<span foreground="#f0b44c">{GLib.markup_escape_text(text)}</span>')
@@ -135,14 +179,24 @@ class Overlay:
         old = [row for row, (_label, _markup, until) in self._rows.items() if until < now]
         for row in old:
             self._drop(row)
+        if self._history_until and self._history_until < now:
+            self._history_until = 0.0
+            old = True
         if old:
             self.refresh()
         return True
 
     def refresh(self):
-        if not self._rows:
+        history = self.showing_history
+        if not self._rows and not history:
             self.window.hide()
             return
+        self.past.set_visible(history)
+        self.box.set_visible(not history)
+        if history:
+            for label in self.past.get_children():
+                label.set_markup(sized(label.dt_markup, self.config["font_size"]))
+                label.show()
         for label, markup, _until in self._rows.values():
             label.set_markup(sized(markup, self.config["font_size"]))
         x, y, width = hud.overlay_place(self.config, self.chat, *_screen_size())

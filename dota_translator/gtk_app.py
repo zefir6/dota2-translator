@@ -51,6 +51,8 @@ class App(Gtk.Application):
         args = command_line.get_arguments()[1:]
         if "reply" in args:
             self.reply_box.open("all" if "--all" in args else "team", self.core.reply_language())
+        elif "history" in args:
+            self.core.toggle_history()
         elif "demo" in args:
             self.core.sample()
         elif "quit" in args:

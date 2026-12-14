@@ -7,6 +7,8 @@ import secrets
 import sys
 from pathlib import Path
 
+from . import shortcuts
+
 # DATA_DIR holds the downloaded model and its runtime: gigabytes, so not in the roaming profile
 if sys.platform == "win32":
     CONFIG_DIR = Path(os.environ.get("APPDATA") or Path.home() / "AppData/Roaming") / "dota-translator"
@@ -29,6 +31,7 @@ DEFAULTS = {
     "dota_dir": "",
     "send_mode": "clipboard", # or "keys"
     "hotkeys": True,          # Windows only
+    "shortcuts": dict(shortcuts.DEFAULTS),  # Windows only; on Linux the desktop binds the commands
     "show_original": True,
     "show_language": True,
     "font_size": 16,
@@ -50,6 +53,7 @@ class Config(dict):
         except FileNotFoundError:
             stored = {}
         self.update({k: v for k, v in stored.items() if k in DEFAULTS})
+        self["shortcuts"] = shortcuts.merged(self["shortcuts"])
         if self["known"] is None:
             self["known"] = sorted({self["target"], system_language()})
         if not self["token"]:

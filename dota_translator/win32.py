@@ -4,6 +4,8 @@ import threading
 import time
 from ctypes import wintypes as w
 
+from . import shortcuts
+
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
@@ -152,26 +154,36 @@ def press_keys(channel: str) -> bool:
 
 
 class Hotkeys(threading.Thread):
-    """Ctrl+Enter (allies) and Ctrl+Shift+Enter (all), held only while Dota is in front."""
+    """The shortcuts in the settings, held only while Dota is in front so other programs keep those keys."""
 
-    def __init__(self, enabled, on_press):
+    def __init__(self, enabled, chosen, on_press):
+        """chosen() gives {action: "Ctrl+Shift+H"}; on_press(action) runs on this thread."""
         super().__init__(daemon=True)
-        self.enabled, self.on_press = enabled, on_press
+        self.enabled, self.chosen, self.on_press = enabled, chosen, on_press
+        self.failed: list[str] = []  # shortcuts another program holds
 
     def run(self):
-        held, message = False, w.MSG()
+        held, message = {}, w.MSG()  # id -> (action, (modifiers, key))
         while True:
-            want = self.enabled() and dota_focused()
-            if want and not held:
-                # MOD_CONTROL 2, MOD_SHIFT 4, MOD_NOREPEAT 0x4000
-                user32.RegisterHotKey(None, 1, 0x4002, VK_RETURN)
-                user32.RegisterHotKey(None, 2, 0x4006, VK_RETURN)
-            elif held and not want:
-                user32.UnregisterHotKey(None, 1)
-                user32.UnregisterHotKey(None, 2)
-            held = want
+            want = {}
+            if self.enabled() and dota_focused():
+                for number, (action, text) in enumerate(sorted(self.chosen().items()), 1):
+                    keys = shortcuts.parse(text)
+                    if keys:
+                        want[number] = (action, keys)
+            if want != held:
+                for number in held:
+                    user32.UnregisterHotKey(None, number)
+                failed = []
+                for number, (action, (modifiers, key)) in want.items():
+                    if not user32.RegisterHotKey(None, number, modifiers, key):
+                        failed.append(self.chosen()[action])
+                if want:
+                    self.failed = failed
+                held = want
             while user32.PeekMessageW(ctypes.byref(message), None, 0x0312, 0x0312, 1):  # WM_HOTKEY
-                self.on_press("team" if message.wParam == 1 else "all")
+                if message.wParam in held:
+                    self.on_press(held[message.wParam][0])
             time.sleep(0.05)
 
 

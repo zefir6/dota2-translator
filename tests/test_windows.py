@@ -57,6 +57,14 @@ class Windows(unittest.TestCase):
         self.assertTrue(app.overlay.window.winfo_viewable())
         app.reply_box.close()
         app.overlay.remove(row)
+        app.core.history.append((time.time(), ("Blue", "#3375FF"), "team", "let's rosh", "го рошан"))
+        app.core.history.append((time.time(), None, "all", "gg", "гг"))
+        app.command("history")
+        app.root.update()
+        self.assertTrue(app.overlay.showing_history and app.overlay.window.winfo_viewable())
+        app.command("history")
+        self.assertFalse(app.overlay.showing_history)
+        self.assertEqual(app.hotkeys.failed, [])
         self.assertTrue(win_app.tell_running(app.config, "demo"))
         with mock.patch.object(app.core, "sample") as sample:
             until = time.monotonic() + 3
