@@ -176,6 +176,38 @@ class CoreFlow(Base):
         self.say("го топ", "go top", "ru")
         self.assertEqual(self.core.status(), "listening")
 
+    def test_waits_for_dota_to_be_installed(self):
+        self.core.DOTA_POLL = 0.01
+        dota = self.tmp / "dota 2 beta/game/dota"
+        found = threading.Event()
+        self.core.call = lambda fn, *a: (fn(*a), fn == self.core._dota_found and found.set())
+        server = mock.Mock(status=lambda: "listening")
+        with mock.patch.object(gsi, "GSIServer", return_value=server), mock.patch.object(hud, "find_chat"), \
+                mock.patch.object(gsi, "steam_roots", return_value=[]):
+            self.config["dota_dir"] = str(dota)
+            self.core.connect()
+            self.assertEqual(self.core.status(), core.Core.NO_DOTA)
+            (dota / "cfg").mkdir(parents=True)
+            self.assertTrue(found.wait(5))
+        self.core.close()
+        self.assertEqual(self.core.status(), "listening")
+        self.assertTrue((dota / "cfg/gamestate_integration" / gsi.CFG_NAME).exists())
+
+    def test_dota_folder_chosen_by_hand(self):
+        dota = self.tmp / "dota 2 beta/game/dota"
+        (dota / "cfg").mkdir(parents=True)
+        self.core.problem = core.Core.NO_DOTA
+        with mock.patch.object(hud, "find_chat"):
+            self.assertIsNone(self.core.set_dota_dir(str(self.tmp)))
+            self.assertIn("not a Dota 2 folder", self.core.dota_text())
+            self.assertEqual(self.core.set_dota_dir(str(self.tmp / "dota 2 beta")), dota)
+        self.assertEqual((self.core.problem, self.core.dota), ("", dota))
+        self.assertEqual(Config(self.config.path)["dota_dir"], str(self.tmp / "dota 2 beta"))
+        self.assertTrue((dota / "cfg/gamestate_integration" / gsi.CFG_NAME).exists())
+        self.assertEqual(self.core.dota_text(), f"Dota 2 is in {dota}")
+        self.config["dota_dir"] = str(self.tmp / "elsewhere")
+        self.assertIn(f"Still using {dota}", self.core.dota_text())
+
 
 class ChatPosition(Base):
     STYLE = ("junk\x01DOTAChat{width:1px;}DOTAChat#HudChat{vertical-align: bottom;y: -200px;width: 700px;height: 460px;}"
@@ -279,6 +311,14 @@ class Suggestions(unittest.TestCase):
         catalogue = ["openai/gpt-6-luna"] + [f"m{i}-mini" for i in range(200)]
         self.assertEqual(suggest("openrouter", catalogue), ["openai/gpt-6-luna"])
 
+    def test_the_rest_on_request(self):
+        menu = ["openai/gpt-6-luna"]
+        more = translate.more_models(menu, ["openai/gpt-6-luna", "Zeta", "alpha", "x/gpt-image-mini"])
+        self.assertEqual(more, ["alpha", "Zeta"])
+        found = translate.Connected("m", "", menu, None, 0, more=more)
+        self.assertEqual(found.offered, [*menu, translate.MORE_MODELS])
+        self.assertEqual(translate.Connected("m", "", menu, None, 0).offered, menu)
+
 
 class Keys(unittest.TestCase):
     def test_pasted_keys_are_cleaned(self):
@@ -370,6 +410,12 @@ class Engines(Base):
         translator.translate("раз", "en")
         translator.translate("два", "en")
         self.assertEqual([c[2]["reasoning"]["effort"] for c in self.calls], ["none", "low", "low"])
+
+    def test_privatemode_glm_does_not_think(self):
+        translator = self.use("privatemode")
+        self.config.engine("privatemode")["model"] = "glm-flash-latest"
+        translator.translate("раз", "en")
+        self.assertEqual(self.calls[0][2]["reasoning_effort"], "none")
 
     def test_anthropic(self):
         self.assertEqual(self.use("anthropic").translate("го рошан", "en").text, "lets rosh")

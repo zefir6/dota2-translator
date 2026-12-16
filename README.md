@@ -59,7 +59,10 @@ work the same way; GNOME goes through X11. Those three are untested.
 
 Pick a translation engine in the settings window. For one with a key, follow the link under it to get a key, paste
 it, and press **Connect and test**: it checks the key, picks a model if you have not, and translates a line. If
-something is wrong it says what, for example a key that belongs to another engine. **Show sample lines** helps place
+something is wrong it says what, for example a key that belongs to another engine. After that the model menu ends
+in **Show all models…** for everything the server offers, and any model name can be typed in. The app finds Dota
+through Steam, also when Dota is installed after the app started; if it cannot, the **Dota 2** tab has
+**Choose the folder myself**. **Show sample lines** helps place
 the overlay without a match. Closing the window leaves the app running; start it again to get the settings back,
 and use **Quit** at the bottom to stop it.
 
@@ -77,8 +80,9 @@ To remove the app, run `dota-translator uninstall`
 
 Chosen in the settings window, each with its own key, model and server address:
 
-- **Remote APIs:** OpenAI, Gemini, Claude, Groq, OpenRouter, DeepSeek, Mistral. Gemini and Groq have free tiers,
-  the easiest start.
+- **Remote APIs:** OpenAI, Gemini, Claude, Groq, OpenRouter, DeepSeek, Mistral, Privatemode. Gemini and Groq have
+  free tiers, the easiest start. Privatemode runs open models in encrypted memory; for encryption checked on your
+  own PC, run its proxy and set the server address to `http://localhost:8080/v1`.
 - **This PC:** a model downloaded and run by the app, see below.
 - **Custom / local:** any OpenAI-compatible server you run yourself (llama-swap, llama.cpp, LM Studio, Ollama, vLLM).
   The address ends in `/v1`. *Connect and test* finds Ollama, LM Studio, llama.cpp and vLLM on their usual ports.

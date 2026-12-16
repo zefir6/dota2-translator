@@ -9,8 +9,8 @@ from . import hud, kde, local, send
 from .app import APP_ID, launch_command
 from .overlay import sized
 from .shortcuts import LABELS
-from .translate import ENGINES, LANGUAGES, TranslationError, clean_key, find_local_servers, no_models_help, \
-    wrong_key
+from .translate import ENGINES, LANGUAGES, MORE_MODELS, TranslationError, clean_key, find_local_servers, \
+    no_models_help, wrong_key
 
 
 class SettingsWindow(Gtk.ApplicationWindow):
@@ -59,6 +59,8 @@ class SettingsWindow(Gtk.ApplicationWindow):
         self.key = Gtk.Entry(hexpand=True, visibility=False, input_purpose=Gtk.InputPurpose.PASSWORD)
         self.model = Gtk.ComboBoxText.new_with_entry()
         self.model.set_hexpand(True)
+        self.model.connect("changed", self._model_picked)
+        self._menu, self._more = [], []  # the short menu, and the server's other models behind MORE_MODELS
         self.key_rows = self._add("API key", self.key)
         self.model_rows = self._add("Model", self.model)
         self.other_address = self._wide(Gtk.CheckButton(label="Use a different server address (a proxy, for example)"))
@@ -101,6 +103,20 @@ class SettingsWindow(Gtk.ApplicationWindow):
             "clipboard": "Copy it, I paste it myself", "keys": "Paste and send it in Dota (presses keys)"})
         self._shortcuts()
 
+        self._page("Dota 2")
+        self.dota_info = self._wide(Gtk.Label(xalign=0, wrap=True, max_width_chars=60, selectable=True))
+        self.dota_manual = self._wide(Gtk.CheckButton(label="Choose the folder myself",
+                                                      active=bool(self.config["dota_dir"])))
+        self.dota_manual.connect("toggled", self._dota_manual)
+        self.dota_dir = Gtk.Entry(text=self.config["dota_dir"], hexpand=True)
+        self.dota_dir.connect("changed", lambda entry: self.app.core.set_dota_dir(entry.get_text().strip()))
+        browse = Gtk.Button(label="Browse…")
+        browse.connect("clicked", self._browse_dota)
+        box = Gtk.Box(spacing=8)
+        box.pack_start(self.dota_dir, True, True, 0)
+        box.pack_start(browse, False, False, 0)
+        self.dota_rows = self._add("Folder", box)
+
         self._page("Updates")
         self._check("Look for new versions and download them", "auto_update")
         self.version = self._wide(Gtk.Label(xalign=0, wrap=True, max_width_chars=60, selectable=True))
@@ -113,6 +129,7 @@ class SettingsWindow(Gtk.ApplicationWindow):
 
         outer.show_all()
         self._show_engine()
+        self._dota_shown()
         self._placed()
         self._tick()
         self._timer = GLib.timeout_add_seconds(1, self._tick)
@@ -243,11 +260,37 @@ class SettingsWindow(Gtk.ApplicationWindow):
             self.local_bar.set_fraction(model.progress or 0)
             if self.local_state.get_text() != model.text:
                 self.local_state.set_text(model.text)
+        dota = self.app.core.dota_text()
+        if self.dota_info.get_text() != dota:  # setting it again would drop a selection
+            self.dota_info.set_text(dota)
         updater = self.app.core.updater
         if self.version.get_text() != updater.text:  # setting it again would drop a selection
             self.version.set_text(updater.text)
         self.update_button.set_label("Restart and update" if updater.ready else "Check now")
         return True
+
+    def _dota_shown(self):
+        for widget in self.dota_rows:
+            widget.set_visible(self.dota_manual.get_active())
+
+    def _dota_manual(self, check):
+        """Ticked: use the folder in the box, starting from the one found. Unticked: find it again."""
+        folder = self.dota_dir.get_text().strip()
+        if check.get_active() and not folder and self.app.core.dota:
+            self.dota_dir.set_text(str(self.app.core.dota))  # stored by its handler
+        else:
+            self.app.core.set_dota_dir(folder if check.get_active() else "")
+        self._dota_shown()
+
+    def _browse_dota(self, _button):
+        chooser = Gtk.FileChooserNative(title="Dota 2's folder", transient_for=self,
+                                        action=Gtk.FileChooserAction.SELECT_FOLDER)
+        start = self.dota_dir.get_text().strip() or str(self.app.core.dota or "")
+        if start:
+            chooser.set_current_folder(start)
+        if chooser.run() == Gtk.ResponseType.ACCEPT:
+            self.dota_dir.set_text(chooser.get_filename())
+        chooser.destroy()
 
     def _update(self, _button):
         if self.app.core.updater.ready:
@@ -266,6 +309,7 @@ class SettingsWindow(Gtk.ApplicationWindow):
         self.key.set_text(stored["key"])
         self.key.set_placeholder_text("paste it here" if engine.needs_key else "only if the server needs one")
         self.model.remove_all()
+        self._menu, self._more = list(engine.suggested), []
         for model in engine.suggested:
             self.model.append_text(model)
         self.model.get_child().set_text(stored["model"])
@@ -352,11 +396,28 @@ class SettingsWindow(Gtk.ApplicationWindow):
             self.url.set_text(url)  # saved by the "changed" handler
         return f"Found {name} with {len(ids)} model{'s' * (len(ids) != 1)}. Press Connect and test."
 
+    def _model_picked(self, combo):
+        if combo.get_active_text() == MORE_MODELS:
+            GLib.idle_add(self._show_all_models)  # not while the menu is still handing out its choice
+
+    def _show_all_models(self):
+        """The whole list in place of the short one, open again."""
+        self._loading = True
+        self.model.remove_all()
+        for model in self._menu + self._more:
+            self.model.append_text(model)
+        self.model.get_child().set_text(self.config.engine(self.config["engine"])["model"])
+        self._loading = False
+        self.model.popup()
+        return False
+
     def _engine_changed(self, entry, field):
         if self._loading:
             return
         engine_id = self.config["engine"]
         value = entry.get_text().strip()
+        if value == MORE_MODELS:
+            return  # _model_picked puts the model back
         if field == "key":
             value = clean_key(value)
             self.result.set_text(wrong_key(engine_id, value))
@@ -388,7 +449,8 @@ class SettingsWindow(Gtk.ApplicationWindow):
             current = self.model.get_child().get_text()
             self._loading = True
             self.model.remove_all()
-            for model in found.menu:
+            self._menu, self._more = list(found.menu), list(found.more)
+            for model in found.offered:
                 self.model.append_text(model)
             self.model.get_child().set_text(current)
             self._loading = False

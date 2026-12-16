@@ -9,12 +9,13 @@ import tkinter as tk
 import webbrowser
 import urllib.request
 from datetime import datetime
+from tkinter import filedialog
 from tkinter import font as tkfont
 from tkinter import ttk
 
 from . import hud, local, shortcuts, update, win32
 from .core import Core
-from .translate import ENGINES, LANGUAGES, clean_key, find_local_servers, no_models_help, wrong_key
+from .translate import ENGINES, LANGUAGES, MORE_MODELS, clean_key, find_local_servers, no_models_help, wrong_key
 
 log = logging.getLogger(__name__)
 CLEAR = "#010101"  # drawn as a hole; near black, so the text outline blends into it
@@ -254,6 +255,8 @@ class Settings:
         self.key_rows = self.grid.grid_slaves(row=self._row - 1)
         self.model = ttk.Combobox(self.grid, textvariable=self.fields["model"])
         self.fields["model"].trace_add("write", lambda *_: self._engine_changed("model"))
+        self.model.bind("<<ComboboxSelected>>", lambda _event: self._model_picked())
+        self._more = []  # the server's other models, behind MORE_MODELS
         self._add("Model", self.model)
         self.model_rows = self.grid.grid_slaves(row=self._row - 1)
         self.other_address = tk.BooleanVar(self.window)
@@ -295,11 +298,25 @@ class Settings:
         self._combo("After translating", "send_mode", {
             "clipboard": "Copy it, I paste it myself", "keys": "Paste and send it in Dota (presses keys)"})
 
+        self._page("Dota 2")
+        self.dota_info = self._wide(ttk.Label(self.grid, wraplength=520))
+        self.dota_manual = tk.BooleanVar(self.window, bool(self.config["dota_dir"]))
+        self._wide(ttk.Checkbutton(self.grid, text="Choose the folder myself", variable=self.dota_manual,
+                                   command=self._dota_manual))
+        box = ttk.Frame(self.grid)
+        self.dota_dir = tk.StringVar(self.window, self.config["dota_dir"])
+        ttk.Entry(box, textvariable=self.dota_dir).pack(side="left", fill="x", expand=True)
+        ttk.Button(box, text="Browse…", command=self._browse_dota).pack(side="left", padx=(8, 0))
+        self._add("Folder", box)
+        self.dota_rows = self.grid.grid_slaves(row=self._row - 1)
+        self.dota_dir.trace_add("write", lambda *_: self.core.set_dota_dir(self.dota_dir.get().strip()))
+
         self._page("Updates")
         self._check("Look for new versions and download them", "auto_update")
         self.version = self._wide(ttk.Label(self.grid, wraplength=520))
         self.update_button = self._wide(ttk.Button(self.grid, command=self._update))
         self._show_engine()
+        self._dota_shown()
         self._placed()
         self._tick()
 
@@ -460,10 +477,29 @@ class Settings:
                 self.local_remove.configure(state="normal" if removable else "disabled")
                 self.local_bar.configure(value=model.progress or 0)
                 self.local_state.configure(text=model.text)
+            self.dota_info.configure(text=self.core.dota_text())
             updater = self.core.updater
             self.version.configure(text=updater.text)
             self.update_button.configure(text="Restart and update" if updater.ready else "Check now")
             self.window.after(1000, self._tick)
+
+    def _dota_shown(self):
+        for widget in self.dota_rows:
+            widget.grid() if self.dota_manual.get() else widget.grid_remove()
+
+    def _dota_manual(self):
+        """Ticked: use the folder in the box, starting from the one found. Unticked: find it again."""
+        if self.dota_manual.get() and not self.dota_dir.get().strip() and self.core.dota:
+            self.dota_dir.set(str(self.core.dota))  # stored by its trace
+        else:
+            self.core.set_dota_dir(self.dota_dir.get().strip() if self.dota_manual.get() else "")
+        self._dota_shown()
+
+    def _browse_dota(self):
+        folder = filedialog.askdirectory(parent=self.window, title="Dota 2's folder",
+                                         initialdir=self.dota_dir.get().strip() or str(self.core.dota or ""))
+        if folder:
+            self.dota_dir.set(folder.replace("/", "\\"))
 
     def _update(self):
         if self.core.updater.ready:
@@ -482,6 +518,7 @@ class Settings:
         if not keep_result:
             self.other_address.set(bool(stored["base_url"]))
         self._loading = False
+        self._more = []
         self.model.configure(values=engine.suggested)
         note = engine.note
         if engine_id not in ("google", "local"):
@@ -565,11 +602,22 @@ class Settings:
             self.fields["base_url"].set(url)  # saved by its trace
         return f"Found {name} with {len(ids)} model{'s' * (len(ids) != 1)}. Press Connect and test."
 
+    def _model_picked(self):
+        """Show all models: the whole list in place of the short one, open again."""
+        if self.model.get() != MORE_MODELS:
+            return
+        shown = [m for m in self.model.cget("values") if m != MORE_MODELS]
+        self.model.configure(values=shown + self._more)
+        self.fields["model"].set(self.config.engine(self.config["engine"])["model"])
+        self.model.after_idle(lambda: self.model.event_generate("<Down>"))
+
     def _engine_changed(self, field):
         if self._loading:
             return
         engine_id = self.config["engine"]
         value = self.fields[field].get().strip()
+        if value == MORE_MODELS:
+            return  # _model_picked puts the model back
         if field == "key":
             value = clean_key(value)
             self.result.configure(text=wrong_key(engine_id, value))
@@ -599,7 +647,8 @@ class Settings:
                 if found.base_url and found.base_url != (stored["base_url"] or ENGINES[engine_id].base_url).rstrip("/"):
                     self.fields["base_url"].set(found.base_url)  # a local server found somewhere else
                 if found.menu:
-                    self.model.configure(values=found.menu)
+                    self._more = list(found.more)
+                    self.model.configure(values=found.offered)
                 if found.model and found.model != stored["model"]:
                     self.fields["model"].set(found.model)
             return found.describe()

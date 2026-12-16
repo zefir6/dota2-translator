@@ -6,6 +6,7 @@ A front end (gtk_app, win_app) gives it:
     deliver(text, channel) -> str      put a reply in reach of the player; returns a notice, or ""
 """
 import logging
+import os
 import threading
 import time
 from collections import deque
@@ -32,6 +33,7 @@ class Core:
         self._closing = threading.Event()
         self.server = None
         self.problem = ""             # the app cannot work as set up
+        self.dota = None              # the '.../game/dota' folder the feed config is in
         self.translation_problem = ""  # the last line was not translated, or not by the chosen engine
         self.last_lang = "ru"
         self.sent: deque = deque(maxlen=20)
@@ -48,9 +50,51 @@ class Core:
             self.problem = f"Cannot listen on port {config['port']}: {e.strerror}. Change \"port\" in config.json."
             return
         dota = gsi.find_dota(config["dota_dir"])
-        if not dota:
-            self.problem = 'Dota 2 was not found. Set "dota_dir" in config.json.'
+        if dota:
+            self.use_dota(dota)
+        else:
+            self.problem = self.NO_DOTA
+            threading.Thread(target=self._wait_for_dota, daemon=True).start()
+
+    NO_DOTA = 'Dota 2 was not found. Still looking; if it is installed, set "dota_dir" in config.json.'
+    DOTA_POLL = 15
+
+    def _wait_for_dota(self):
+        """Dota may still be installing when the app starts: look again until it is there."""
+        while not self._closing.wait(self.DOTA_POLL):
+            dota = gsi.find_dota(self.config["dota_dir"])
+            if dota:
+                self.call(self._dota_found, dota)
+                return
+
+    def _dota_found(self, dota):
+        if self.problem == self.NO_DOTA:
+            self.problem = ""
+        self.use_dota(dota)
+
+    def set_dota_dir(self, folder: str):
+        """The folder typed in the settings, or "" to find it again. Returns where Dota is now, if anywhere."""
+        self.config["dota_dir"] = folder
+        self.config.save()
+        dota = gsi.find_dota(folder)
+        if dota:
+            self._dota_found(dota)
+        return dota
+
+    def dota_text(self) -> str:
+        if self.config["dota_dir"] and not gsi.find_dota(self.config["dota_dir"]):
+            common, inside = os.path.join("steamapps", "common"), os.path.join("game", "dota")
+            return (f'That is not a Dota 2 folder. Choose "dota 2 beta" in {common}, or "{inside}" inside it.'
+                    + (f"\nStill using {self.dota}" if self.dota else ""))
+        if self.dota:
+            return f"Dota 2 is in {self.dota}"
+        return "Dota 2 was not found yet. The app keeps looking, or you can choose its folder."
+
+    def use_dota(self, dota):
+        if dota == self.dota:
             return
+        self.dota = dota
+        config = self.config
         steam = gsi.steam_roots(Path.home())
         # Takes most of a second, and until then the usual position will do
         self.pool.submit(lambda: self.call(setattr, self.overlay, "chat", hud.find_chat(dota, steam)))
