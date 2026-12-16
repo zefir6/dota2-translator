@@ -4,6 +4,8 @@ Live translation of Dota 2 chat for Linux and Windows, drawn over the game:
 
     [Allies] Blue: Let's Roshan after the fight (Russian: го рошан после драки)
 
+![A translated line shown just above Dota's own chat](docs/screenshot.jpg)
+
 Chat comes from **Game State Integration**, the feed Valve built into Dota for overlays. The app never
 reads the game's memory, injects code or sniffs traffic. Valve has not reviewed it; use it at your own risk.
 
