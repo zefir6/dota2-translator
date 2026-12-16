@@ -5,7 +5,7 @@ import subprocess
 import threading
 from gi.repository import GLib, Gtk, Pango
 
-from . import hud, kde, local, send
+from . import hud, kde, local, send, update
 from .app import APP_ID, launch_command
 from .overlay import sized
 from .shortcuts import LABELS
@@ -117,11 +117,13 @@ class SettingsWindow(Gtk.ApplicationWindow):
         box.pack_start(browse, False, False, 0)
         self.dota_rows = self._add("Folder", box)
 
-        self._page("Updates")
-        self._check("Look for new versions and download them", "auto_update")
+        self._page("About")
         self.version = self._wide(Gtk.Label(xalign=0, wrap=True, max_width_chars=60, selectable=True))
         self.update_button = self._wide(Gtk.Button(halign=Gtk.Align.START))
-        self.update_button.connect("clicked", self._update)
+        self.update_button.connect("clicked", lambda *_: app.core.update(app.restart_for_update))
+        self._check("Check for updates when the app starts", "auto_update")
+        for text, url in update.ABOUT:
+            self._wide(Gtk.LinkButton(uri=url, label=text, halign=Gtk.Align.START))
 
         quit_button = Gtk.Button(label="Quit Dota Translator", halign=Gtk.Align.END)
         quit_button.connect("clicked", lambda *_: app.quit())
@@ -266,7 +268,7 @@ class SettingsWindow(Gtk.ApplicationWindow):
         updater = self.app.core.updater
         if self.version.get_text() != updater.text:  # setting it again would drop a selection
             self.version.set_text(updater.text)
-        self.update_button.set_label("Restart and update" if updater.ready else "Check now")
+        self.update_button.set_label(self.app.core.update_label())
         return True
 
     def _dota_shown(self):
@@ -291,12 +293,6 @@ class SettingsWindow(Gtk.ApplicationWindow):
         if chooser.run() == Gtk.ResponseType.ACCEPT:
             self.dota_dir.set_text(chooser.get_filename())
         chooser.destroy()
-
-    def _update(self, _button):
-        if self.app.core.updater.ready:
-            self.app.restart_for_update()
-        else:
-            self.app.core.check_updates()
 
     def _show_engine(self, keep_result=False):
         engine_id = self.config["engine"]

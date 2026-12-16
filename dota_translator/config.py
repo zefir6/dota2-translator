@@ -4,6 +4,7 @@ import json
 import locale
 import os
 import secrets
+import subprocess
 import sys
 from pathlib import Path
 
@@ -13,6 +14,9 @@ from . import shortcuts
 if sys.platform == "win32":
     CONFIG_DIR = Path(os.environ.get("APPDATA") or Path.home() / "AppData/Roaming") / "dota-translator"
     DATA_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local") / "dota-translator"
+elif sys.platform == "darwin":
+    CONFIG_DIR = Path.home() / "Library/Application Support/dota-translator"
+    DATA_DIR = CONFIG_DIR / "local-model"
 else:
     CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "dota-translator"
     DATA_DIR = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "dota-translator"
@@ -30,8 +34,8 @@ DEFAULTS = {
     "token": "",
     "dota_dir": "",
     "send_mode": "clipboard", # or "keys"
-    "hotkeys": True,          # Windows only
-    "shortcuts": dict(shortcuts.DEFAULTS),  # Windows only; on Linux the desktop binds the commands
+    "hotkeys": True,          # Windows and macOS only
+    "shortcuts": dict(shortcuts.DEFAULTS),  # the same; on Linux the desktop binds the commands
     "show_original": True,
     "show_language": True,
     "font_size": 16,
@@ -79,6 +83,11 @@ def system_language() -> str:
         buffer = ctypes.create_unicode_buffer(85)
         ctypes.windll.kernel32.GetUserDefaultLocaleName(buffer, 85)
         code = buffer.value.split("-")[0].lower()  # "pl-PL"
+        return code if len(code) == 2 else "en"
+    if sys.platform == "darwin":  # an app started from Finder has no LANG
+        name = subprocess.run(["/usr/bin/defaults", "read", "-g", "AppleLocale"], capture_output=True,
+                              text=True).stdout.strip()  # "pl_PL"; "en_PL" is English used in Poland
+        code = name.replace("-", "_").split("_")[0].lower()
         return code if len(code) == 2 else "en"
     name = os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") \
         or locale.getlocale()[0] or "en"

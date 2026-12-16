@@ -21,7 +21,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1 xvfb dbus-x11
       - run: /usr/bin/python3 -m unittest -v
-      - run: shellcheck install.sh packaging/build-linux.sh
+      - run: shellcheck install.sh packaging/build-linux.sh packaging/build-macos.sh
       - run: packaging/build-linux.sh
       - name: The packaged program starts and quits
         run: |
@@ -88,9 +88,46 @@ jobs:
           path: dist/DotaTranslator-windows.zip
           if-no-files-found: error
 
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"  # its Tk has to be 8.6, see build-macos.sh
+      - run: python3 -m unittest -v
+      - run: packaging/build-macos.sh
+      - name: The packaged app starts and quits
+        run: |
+          mkdir try && tar -xzf dist/DotaTranslator-macos.tar.gz -C try
+          app="try/dota-translator/Dota Translator.app"
+          "$app/Contents/MacOS/Dota Translator" --hidden & pid=$!
+          sleep 10
+          kill -0 $pid
+          "$app/Contents/MacOS/Dota Translator" quit
+          wait $pid
+      - name: It swaps in a downloaded update
+        run: |
+          app="try/dota-translator/Dota Translator.app"
+          touch "$app/old"
+          python3 packaging/stage_update.py try/dota-translator dist/DotaTranslator-macos.tar.gz
+          "$app/Contents/MacOS/Dota Translator" --hidden
+          sleep 10
+          test ! -e "$app/old"
+          codesign --verify --deep --strict "$app"
+          pgrep -x "Dota Translator"
+          "$app/Contents/MacOS/Dota Translator" quit
+          sleep 5
+          if pgrep -x "Dota Translator"; then exit 1; fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: DotaTranslator-macos
+          path: dist/DotaTranslator-macos.tar.gz
+          if-no-files-found: error
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, windows]
+    needs: [linux, windows, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -100,7 +137,8 @@ jobs:
           path: dist
           merge-multiple: true
       - run: cd dist && sha256sum DotaTranslator-* > SHA256SUMS.txt
-      - run: gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes
+      - run: gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes "$NOTES" --generate-notes
         env:
+          NOTES: "**The macOS version is untested:** nobody has played a match with it yet. Reports are welcome."
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}

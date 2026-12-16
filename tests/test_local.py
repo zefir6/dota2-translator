@@ -1,23 +1,25 @@
 import hashlib
 import io
 import json
+import os
 import sys
 import tarfile
 import tempfile
 import threading
 import time
 import unittest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest import mock
 
-from dota_translator import local, translate, update
+from dota_translator import gsi, local, translate, update
 from dota_translator.config import Config
 
 FAKE_SERVER = r'''#!/usr/bin/env python3
 """Stands in for llama-server: --list-devices, /health and /v1/chat/completions."""
 import json, os, sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
+from socketserver import TCPServer  # HTTPServer looks up its own name, which can take half a minute on a Mac
 args = sys.argv[1:]
 if "--list-devices" in args:
     print("Available devices:\n  Vulkan0: NVIDIA GeForce RTX 3060 (12288 MiB, 11000 MiB free)")
@@ -41,7 +43,7 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(body)
     def log_message(self, *a):
         pass
-HTTPServer(("127.0.0.1", int(args[args.index("--port") + 1])), H).serve_forever()
+TCPServer(("127.0.0.1", int(args[args.index("--port") + 1])), H).serve_forever()
 '''
 
 
@@ -108,6 +110,23 @@ class Detection(unittest.TestCase):
                                                 '\t"setting.defaultresheight"\t\t"1440"\n}\n')
             self.assertEqual(local.dota_height(dota), 1440)
         self.assertEqual([local.dota_vram_mb(h) for h in (0, 1080, 1440, 2160)], [4500, 3512, 4512, 5512])
+
+
+class Release(unittest.TestCase):
+    def test_pinned_release_gone(self):
+        builds = {"tag_name": "b2", "assets": [{"name": "llama-b2-bin-win-cpu-x64.zip"}]}
+        listing = [{"tag_name": "v1.2.0", "assets": [{"name": "nightly-tag.txt"}]}, builds]
+
+        def request(url, *_args):
+            if "/tags/" in url:
+                error = translate.TranslationError("HTTP 404")
+                error.code = 404
+                raise error
+            return listing
+        with mock.patch.object(local, "_request", request):
+            self.assertIs(local.llama_release("-bin-win-cpu-x64.zip"), builds)
+            with self.assertRaisesRegex(translate.TranslationError, "no recent"):
+                local.llama_release("-bin-none.zip")
 
 
 class Advice(unittest.TestCase):
@@ -183,7 +202,7 @@ class Files(BaseHTTPRequestHandler):
 class WithFiles(unittest.TestCase):
     def setUp(self):
         Files.files, Files.requests = {}, []
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Files)
+        server = gsi._Server(("127.0.0.1", 0), Files)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -224,6 +243,9 @@ class Download(WithFiles):
             update.download(f"{self.base}/f", self.tmp / "f", "sha256:" + "0" * 64, 1 << 20)
 
 
+SYSTEM_GPUS = "mac_gpus" if sys.platform == "darwin" else "linux_gpus"
+
+
 @unittest.skipIf(sys.platform == "win32", "the stand-in llama-server is a script")
 class Running(WithFiles):
     """Download, start, translate and stop, against stand-ins for GitHub, Hugging Face and llama-server."""
@@ -251,9 +273,9 @@ class Running(WithFiles):
             "browser_download_url": f"{self.base}/llama.tar.gz",
             "digest": "sha256:" + hashlib.sha256(self.archive).hexdigest()}]}
         info = (f"{self.base}/model.gguf", "sha256:" + hashlib.sha256(self.weights).hexdigest(), len(self.weights))
-        for target, value in (("llama_release", lambda: self.release), ("model_file_info", lambda m: info),
+        for target, value in (("llama_release", lambda suffix: self.release), ("model_file_info", lambda m: info),
                               ("LLAMA_DOWNLOADS", self.base), ("vulkan_present", lambda: True),
-                              ("linux_gpus", lambda: [local.Gpu("NVIDIA GeForce RTX 3060", 12288)]),
+                              (SYSTEM_GPUS, lambda: [local.Gpu("NVIDIA GeForce RTX 3060", 12288)]),
                               ("ram_mb", lambda: 16384)):
             patch = mock.patch.object(local, target, value)
             patch.start()
@@ -274,7 +296,7 @@ class Running(WithFiles):
         self.assertEqual(self.local.hardware().gpu.device, "Vulkan0")  # named by --list-devices
         run = self.runs()[0]
         self.assertEqual(run["args"][-4:], ["--device", "Vulkan0", "-ngl", "99"])
-        self.assertGreaterEqual(run["nice"], 10)
+        self.assertGreaterEqual(run["nice"], min(os.nice(0) + 10, 19))  # CI may run us at another priority than 0
         translator = translate.Translator(self.config, self.local)
         self.assertEqual(translator.translate("го рошан", "en"), translate.Translation("go rosh", "ru", "local"))
         self.assertEqual(translator.connect("local").model, "gemma3-4b")
@@ -292,8 +314,13 @@ class Running(WithFiles):
         self.assertEqual(self.runs()[-1]["args"][-4:], ["--device", "none", "-ngl", "0"])
         self.assertIn("on the processor", self.local.text)
         self.local.choose(device="auto")
-        with mock.patch.dict("os.environ", {"FAKE_LLAMA_FAIL": "1"}):
+        guards, drop = [], self.local._drop_guard
+        with mock.patch.dict("os.environ", {"FAKE_LLAMA_FAIL": "1"}), \
+                mock.patch.object(self.local, "_drop_guard", lambda: (guards.append(self.local._guard), drop())):
             self.local.start()
+        # On a Mac: none left that would later end whatever program got the failed server's number
+        self.assertTrue(all(g.returncode is not None for g in guards if g))
+        self.assertEqual(any(guards), sys.platform == "darwin")
         self.assertEqual(self.local.state, "running")
         self.assertIn("graphics card did not work", self.local.text)
 
@@ -303,7 +330,7 @@ class Running(WithFiles):
         (dota / "cfg").mkdir(parents=True)
         (dota / "cfg/video.txt").write_text('"setting.defaultresheight" "2160"')
         self.config["dota_dir"] = str(dota)
-        with mock.patch.object(local, "linux_gpus", lambda: [local.Gpu("NVIDIA GeForce RTX 3060", 8192)]):
+        with mock.patch.object(local, SYSTEM_GPUS, lambda: [local.Gpu("NVIDIA GeForce RTX 3060", 8192)]):
             self.local.hardware(refresh=True)
             self.local.start()
         self.assertEqual(self.local.device, "cpu")

@@ -7,7 +7,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest import mock
 
@@ -48,7 +48,8 @@ class Feed(Base):
 
     def test_server_requires_token(self):
         got, commands = [], []
-        server = gsi.GSIServer(0, "secret", got.append, commands.append)
+        with mock.patch("socket.getfqdn", side_effect=AssertionError("a name lookup can take half a minute")):
+            server = gsi.GSIServer(0, "secret", got.append, commands.append)
         self.addCleanup(server.stop)
 
         def post(body):
@@ -107,6 +108,17 @@ class CoreFlow(Base):
     def say(self, text, out, lang):
         with mock.patch.object(self.core.translator, "translate", return_value=translate.Translation(out, lang, "x")):
             self.core.incoming(gsi.ChatMessage(text, 0, "team"))
+
+    def test_an_update_never_restarts_a_match(self):
+        self.core.updater, restart = mock.Mock(ready="", text="ready"), mock.Mock()
+        self.core.updater.busy.return_value = False
+        with mock.patch.object(core, "can_install", return_value=True), \
+                mock.patch.object(core.threading, "Thread", lambda target, daemon: mock.Mock(start=target)):
+            for in_match in (True, False):
+                restart.assert_not_called()
+                self.core.server = mock.Mock(in_match=in_match)
+                self.core.update(restart)
+        restart.assert_called_once_with()
 
     def test_foreign_line_is_shown_then_replaced(self):
         self.say("го мид", "go mid", "ru")
@@ -377,7 +389,7 @@ class Engines(Base):
             def log_message(self, *args):
                 pass
 
-        server = HTTPServer(("127.0.0.1", 0), Api)
+        server = gsi._Server(("127.0.0.1", 0), Api)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)

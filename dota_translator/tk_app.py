@@ -1,21 +1,28 @@
-"""Windows front end: Tk, which comes with Python."""
+"""Windows and macOS front end: Tk, which comes with Python."""
 import json
 import logging
 import queue
 import re
+import sys
 import threading
 import time
 import tkinter as tk
 import webbrowser
 import urllib.request
 from datetime import datetime
+from pathlib import Path
 from tkinter import filedialog
 from tkinter import font as tkfont
 from tkinter import ttk
 
-from . import hud, local, shortcuts, update, win32
+from . import hud, local, shortcuts, update
 from .core import Core
 from .translate import ENGINES, LANGUAGES, MORE_MODELS, clean_key, find_local_servers, no_models_help, wrong_key
+
+if sys.platform == "darwin":
+    from . import mac as native
+else:
+    from . import win32 as native
 
 log = logging.getLogger(__name__)
 CLEAR = "#010101"  # drawn as a hole; near black, so the text outline blends into it
@@ -37,11 +44,11 @@ class Overlay:
         self.window.overrideredirect(True)
         self.canvas = tk.Canvas(self.window, bg=CLEAR, highlightthickness=0, borderwidth=0)
         self.canvas.pack(fill="both", expand=True)
-        win32.make_overlay(self.window, CLEAR)
-        self.window.withdraw()
-        self.bold = tkfont.Font(root, family="Segoe UI", weight="bold")
-        self.italic = tkfont.Font(root, family="Segoe UI", weight="bold", slant="italic")
-        self.small = tkfont.Font(root, family="Segoe UI")
+        native.make_overlay(self.window, CLEAR)
+        native.hide_overlay(self.window)
+        self.bold = tkfont.Font(root, family=native.FONT, weight="bold")
+        self.italic = tkfont.Font(root, family=native.FONT, weight="bold", slant="italic")
+        self.small = tkfont.Font(root, family=native.FONT)
         self._expire()
 
     def line(self, row, speaker, channel, text, note="", pending=False) -> int:
@@ -111,17 +118,16 @@ class Overlay:
         lines = self._history if self.showing_history else [parts for _row, (parts, _until) in
                                                             sorted(self._rows.items())]
         if not lines:
-            self.window.withdraw()
+            native.hide_overlay(self.window)
             return
         self.resize_fonts()
-        screen_w, screen_h = self.window.winfo_screenwidth(), self.window.winfo_screenheight()
-        left, bottom, width = hud.overlay_place(self.config, self.chat, screen_w, screen_h)
+        area_x, area_y, area_w, area_h = native.game_area(self.window)
+        left, bottom, width = hud.overlay_place(self.config, self.chat, area_w, area_h)
         step, y = self.bold.metrics("linespace"), 2
         for parts in lines:
             y = self.draw(self.canvas, parts, y, width, step) + 2
-        self.window.geometry(f"{width}x{y}+{left}+{screen_h - bottom - y}")
-        self.window.deiconify()
-        win32.raise_overlay(self.window)
+        self.window.geometry(f"{width}x{y}+{area_x + left}+{area_y + area_h - bottom - y}")
+        native.show_overlay(self.window)
 
     def resize_fonts(self):
         size = self.config["font_size"]
@@ -154,12 +160,12 @@ class ReplyBox:
         self.channel, self.lang, self.game = "team", "ru", None
         self.window = tk.Toplevel(root, bg="#0a0d10", highlightthickness=1, highlightbackground=GOLD,
                                   highlightcolor=GOLD, padx=10, pady=8)
-        self.window.overrideredirect(True)
+        native.no_frame(self.window)
         self.window.attributes("-topmost", True)
         self.window.withdraw()
-        self.title = tk.Label(self.window, bg="#0a0d10", fg=TEXT, anchor="w", font=("Segoe UI", 10))
+        self.title = tk.Label(self.window, bg="#0a0d10", fg=TEXT, anchor="w", font=(native.FONT, 10))
         self.title.pack(fill="x")
-        self.entry = tk.Entry(self.window, width=64, font=("Segoe UI", 12))
+        self.entry = tk.Entry(self.window, width=64, font=(native.FONT, 12))
         self.entry.pack(fill="x", pady=(6, 0))
         for key, action in (("<Return>", self._send), ("<Escape>", lambda: self.close()), ("<Tab>", self._channel),
                             ("<Up>", lambda: self._language(-1)), ("<Down>", lambda: self._language(1))):
@@ -167,23 +173,23 @@ class ReplyBox:
 
     def open(self, channel, lang):
         if self.window.state() == "withdrawn":
-            self.game = win32.foreground()
+            self.game = native.foreground()
         self.channel, self.lang = channel, lang
         self.entry.delete(0, "end")
         self._label()
-        height = self.window.winfo_screenheight()
-        x, up = hud.reply_place(self.config, self.overlay.chat, self.window.winfo_screenwidth(), height)
+        area_x, area_y, width, height = native.game_area(self.window)
+        x, up = hud.reply_place(self.config, self.overlay.chat, width, height)
         self.window.update_idletasks()
-        self.window.geometry(f"+{x}+{height - up - self.window.winfo_reqheight()}")
+        self.window.geometry(f"+{area_x + x}+{area_y + height - up - self.window.winfo_reqheight()}")
         self.window.deiconify()
         self.window.lift()
         self.window.update_idletasks()
-        win32.take_focus(self.window)
+        native.take_focus(self.window)
         self.entry.focus_force()
 
     def close(self):
         self.window.withdraw()
-        win32.activate(self.game)
+        native.activate(self.game)
 
     def _label(self):
         where = "Allies" if self.channel == "team" else "All"
@@ -226,9 +232,7 @@ class Settings:
         self._combo("Reply in", "reply_lang", {"auto": "Same language they last used", **LANGUAGES})
         self._combo("Engine", "engine", {k: e.label for k, e in ENGINES.items()}, self._show_engine)
         self.note = self._wide(ttk.Label(self.grid, wraplength=520, foreground="#666666"))
-        self.link = self._wide(ttk.Label(self.grid, foreground="#0066cc", cursor="hand2", font=("Segoe UI", 9,
-                                                                                            "underline")))
-        self.link.bind("<Button-1>", lambda _event: webbrowser.open(ENGINES[self.config["engine"]].key_url))
+        self.link = self._link("", lambda: ENGINES[self.config["engine"]].key_url)
 
         # The model run on this PC
         first = self._row
@@ -296,7 +300,8 @@ class Settings:
         self.shortcut_note = self._wide(ttk.Label(self.grid, wraplength=520, foreground="#666666",
                                                   text="Click a box, then press the keys. Esc keeps the old one."))
         self._combo("After translating", "send_mode", {
-            "clipboard": "Copy it, I paste it myself", "keys": "Paste and send it in Dota (presses keys)"})
+            "clipboard": "Copy it, I paste it myself", "keys": "Paste and send it in Dota (presses keys)"},
+            lambda: self.config["send_mode"] == "keys" and native.may_press_keys())
 
         self._page("Dota 2")
         self.dota_info = self._wide(ttk.Label(self.grid, wraplength=520))
@@ -311,10 +316,12 @@ class Settings:
         self.dota_rows = self.grid.grid_slaves(row=self._row - 1)
         self.dota_dir.trace_add("write", lambda *_: self.core.set_dota_dir(self.dota_dir.get().strip()))
 
-        self._page("Updates")
-        self._check("Look for new versions and download them", "auto_update")
+        self._page("About")
         self.version = self._wide(ttk.Label(self.grid, wraplength=520))
-        self.update_button = self._wide(ttk.Button(self.grid, command=self._update))
+        self.update_button = self._wide(ttk.Button(self.grid, command=lambda: self.core.update(app.restart_for_update)))
+        self._check("Check for updates when the app starts", "auto_update")
+        for text, url in update.ABOUT:
+            self._link(text, lambda url=url: url)
         self._show_engine()
         self._dota_shown()
         self._placed()
@@ -325,6 +332,12 @@ class Settings:
         widget.grid(row=self._row, column=0, columnspan=2, sticky="w", pady=3)
         self._row += 1
         return widget
+
+    def _link(self, text, url):
+        link = self._wide(ttk.Label(self.grid, text=text, foreground="#0066cc", cursor="hand2",
+                                    font=(native.FONT, 9, "underline")))
+        link.bind("<Button-1>", lambda _event: webbrowser.open(url()))
+        return link
 
     def _page(self, title):
         """Start a tab. Everything added after this lands in it."""
@@ -415,9 +428,7 @@ class Settings:
         if event.keysym == "Escape":
             self.window.focus_set()  # FocusOut puts the stored one back
             return
-        # Tk on Windows: Shift 0x1, Control 0x4, Alt 0x20000; keycode is the Windows key code
-        mods = [name for name, bit in (("Ctrl", 0x4), ("Alt", 0x20000), ("Shift", 0x1)) if event.state & bit]
-        key = shortcuts.BY_CODE.get(event.keycode) or shortcuts.key_name(event.keysym)
+        mods, key = native.pressed(event)
         if key is None:  # a modifier alone so far, or a key that cannot be used
             value.set("+".join(mods + ["…"]))
             return
@@ -478,9 +489,8 @@ class Settings:
                 self.local_bar.configure(value=model.progress or 0)
                 self.local_state.configure(text=model.text)
             self.dota_info.configure(text=self.core.dota_text())
-            updater = self.core.updater
-            self.version.configure(text=updater.text)
-            self.update_button.configure(text="Restart and update" if updater.ready else "Check now")
+            self.version.configure(text=self.core.updater.text)
+            self.update_button.configure(text=self.core.update_label())
             self.window.after(1000, self._tick)
 
     def _dota_shown(self):
@@ -499,13 +509,7 @@ class Settings:
         folder = filedialog.askdirectory(parent=self.window, title="Dota 2's folder",
                                          initialdir=self.dota_dir.get().strip() or str(self.core.dota or ""))
         if folder:
-            self.dota_dir.set(folder.replace("/", "\\"))
-
-    def _update(self):
-        if self.core.updater.ready:
-            self.app.restart_for_update()
-        else:
-            self.core.check_updates()
+            self.dota_dir.set(str(Path(folder)))  # Tk gives it with / on Windows too
 
     def _show_engine(self, keep_result=False):
         engine_id = self.config["engine"]
@@ -661,13 +665,16 @@ class App:
         self.restart = False
         self.root = tk.Tk()
         self.root.withdraw()
+        if sys.platform == "darwin":
+            native.set_up(self.root, self.show_settings, self.quit)
         self.overlay = Overlay(self.root, config)
         self.core = Core(config, self.call, self.overlay, self.deliver)
         self.reply_box = ReplyBox(self.root, config, self.overlay, self.core.reply)
         self.core.connect(lambda command: self.call(self.command, command))
-        self.core.watch_updates()
-        self.hotkeys = win32.Hotkeys(lambda: self.config["hotkeys"], lambda: dict(self.config["shortcuts"]),
-                                     lambda action: self.call(self.command, action.replace("_", "-")))
+        self.core.watch_updates(self.ask_update)
+        self.hotkeys = native.Hotkeys(self.root, lambda: self.config["hotkeys"],
+                                      lambda: dict(self.config["shortcuts"]),
+                                      lambda action: self.call(self.command, action.replace("_", "-")))
         self.hotkeys.start()
         self._pump()
 
@@ -698,15 +705,35 @@ class App:
     def show_settings(self):
         if self.settings is None or not self.settings.window.winfo_exists():
             self.settings = Settings(self)
-        self.settings.window.deiconify()
-        self.settings.window.lift()
-        self.settings.window.focus_force()
+        self._present(self.settings.window)
+
+    def _present(self, window):
+        window.deiconify()
+        window.lift()
+        window.focus_force()
+
+    def ask_update(self):
+        """In a window of our own: the overlay would stand still behind a message box."""
+        window = tk.Toplevel(self.root)
+        window.title("Dota Translator")
+        window.resizable(False, False)
+        box = ttk.Frame(window, padding=18)
+        box.pack()
+        ttk.Label(box, text=f"{self.core.updater.text}\nDo you want to update?").pack(anchor="w", pady=(0, 14))
+
+        def update_now():
+            window.destroy()
+            self.core.update(self.restart_for_update)
+        ttk.Button(box, text=self.core.update_label(), command=update_now).pack(side="right")
+        ttk.Button(box, text="Not now", command=window.destroy).pack(side="right", padx=8)
+        window.bind("<Escape>", lambda _event: window.destroy())
+        self._present(window)
 
     def deliver(self, text, channel):
-        if not win32.copy(text):
+        if not native.copy(text):
             return f"Could not copy: {text}"
-        if self.config["send_mode"] == "keys":
-            if win32.press_keys(channel):
+        if self.config["send_mode"] == "keys" and native.may_press_keys():
+            if native.press_keys(channel):
                 return ""
             return f"Dota was not in front. Copied, paste with Ctrl+V: {text}"
         return f"Copied, paste with Ctrl+V: {text}"
@@ -740,7 +767,7 @@ def run(config, argv) -> int:
     if update.apply():  # no other copy is running
         update.start_again(argv)
         return 0
-    win32.dpi_aware()
+    native.dpi_aware()
     app = App(config)
     if command != "settings" or "--hidden" not in argv:
         app.call(app.command, command)

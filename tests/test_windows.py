@@ -44,14 +44,14 @@ class Windows(unittest.TestCase):
         self.assertEqual(len(system_language()), 2)
 
     def test_whole_app(self):
-        from dota_translator import win32, win_app
+        from dota_translator import tk_app, win32
         # Never this PC's own Dota, also not when the app looks again later; a folder typed in is checked for real
         find = gsi.find_dota
         patch = mock.patch.object(gsi, "find_dota", side_effect=lambda configured="", home=None:
                                   find(configured) if configured else None)
         patch.start()
         self.addCleanup(patch.stop)
-        app = win_app.App(self.config)
+        app = tk_app.App(self.config)
         self.addCleanup(app.quit)
         app.config["port"] = app.core.server.port
         app.show_settings()
@@ -68,8 +68,8 @@ class Windows(unittest.TestCase):
         self.assertEqual(app.config["dota_dir"], "")
         app.config.engine(app.config["engine"])["model"] = "a"
         settings._more = ["z"]
-        settings.model.configure(values=["a", win_app.MORE_MODELS])
-        settings.model.set(win_app.MORE_MODELS)
+        settings.model.configure(values=["a", tk_app.MORE_MODELS])
+        settings.model.set(tk_app.MORE_MODELS)
         settings._model_picked()
         self.assertEqual(list(settings.model.cget("values")), ["a", "z"])
         self.assertEqual(settings.fields["model"].get(), "a")
@@ -89,7 +89,7 @@ class Windows(unittest.TestCase):
         app.command("history")
         self.assertFalse(app.overlay.showing_history)
         self.assertEqual(app.hotkeys.failed, [])
-        self.assertTrue(win_app.tell_running(app.config, "demo"))
+        self.assertTrue(tk_app.tell_running(app.config, "demo"))
         with mock.patch.object(app.core, "sample") as sample:
             until = time.monotonic() + 3
             while not sample.called and time.monotonic() < until:

@@ -1,6 +1,6 @@
 # Dota Translator
 
-Live translation of Dota 2 chat for Linux and Windows, drawn over the game:
+Live translation of Dota 2 chat for Linux, Windows and macOS, drawn over the game:
 
     [Allies] Blue: Let's Roshan after the fight (Russian: го рошан после драки)
 
@@ -55,6 +55,19 @@ work the same way; GNOME goes through X11. Those three are untested.
 2. In Dota, set **Settings > Video > Display Mode** to **Borderless Window**. Exclusive fullscreen covers overlays.
 3. Restart Dota once.
 
+### macOS
+
+For Macs with Apple silicon. This version is untested: nobody has played a match with it yet.
+
+1. Unpack `DotaTranslator-macos.tar.gz` and move **Dota Translator** to Applications.
+2. Open it. It is not notarized by Apple, so macOS stops it the first time: go to **System Settings > Privacy &
+   Security**, scroll down and choose *Open Anyway*. Or remove the mark of a download in Terminal:
+   `xattr -dr com.apple.quarantine "/Applications/Dota Translator.app"`
+3. Restart Dota once.
+
+The overlay shows above a full-screen Dota too. The app has no Dock icon: open it again to get the settings, and
+*Quit* is there.
+
 ### First run
 
 Pick a translation engine in the settings window. For one with a key, follow the link under it to get a key, paste
@@ -68,13 +81,15 @@ and use **Quit** at the bottom to stop it.
 
 ### Update and remove
 
-The app looks for a new [release](https://github.com/zefir6/dota2-translator/releases) when it starts and every six
-hours, never during a match. It downloads it, checks it against the SHA-256 GitHub publishes, and installs it the
-next time the app starts. *Restart and update* in the settings does that at once. The check can be turned off there;
-it sends nothing but an ordinary request to GitHub. A git checkout is never changed: use `git pull`.
+The app looks for a new [release](https://github.com/zefir6/dota2-translator/releases) when it starts, but never during
+a match, and asks whether you want it. If you do, it downloads it, checks it against the SHA-256 GitHub publishes, and
+restarts. The **About** tab of the settings has **Check now**, and a box to turn off the check at the start; it sends
+nothing but an ordinary request to GitHub. A git checkout is never changed: use `git pull`.
 
 To remove the app, run `dota-translator uninstall`
-(`DotaTranslator.exe uninstall` in a Windows terminal), then delete the program and its settings folder.
+(`DotaTranslator.exe uninstall` in a Windows terminal,
+`"/Applications/Dota Translator.app/Contents/MacOS/Dota Translator" uninstall` on a Mac), then delete the program and
+its settings folder.
 
 ## Translation engines
 
@@ -102,20 +117,22 @@ recommends a model and where to run it:
 | less, with less memory | none: use Gemini or Groq, free online | |
 
 Dota is given 3 GB of graphics memory at 1080p, 4 GB at 1440p and 5 GB at 4K, plus 0.5 GB, so the model never
-pushes it out. *Download and start* fetches [llama.cpp](https://github.com/ggml-org/llama.cpp) (its Vulkan build, for
-NVIDIA, AMD and Intel cards) and the model, checks both against the SHA-256 their sites publish, and runs them
+pushes it out. Macs share one memory between everything, so there 6 GB more are kept for macOS: 16 GB runs the 4B
+model, 24 GB the 12B one. *Download and start* fetches [llama.cpp](https://github.com/ggml-org/llama.cpp) (its Vulkan build, for
+NVIDIA, AMD and Intel cards, or the Metal one on a Mac) and the model, checks both against the SHA-256 their sites publish, and runs them
 while the app runs, at low priority. Nothing leaves the PC. You can pick another model or device; choices that may
 slow Dota down are marked. The download continues where it stopped if interrupted.
 
 Gemma is Google's model, under the [Gemma Terms of Use](https://ai.google.dev/gemma/terms). The files are kept in
-`~/.local/share/dota-translator` (`%LOCALAPPDATA%\dota-translator` on Windows); `uninstall` deletes them.
+`~/.local/share/dota-translator` (`%LOCALAPPDATA%\dota-translator` on Windows,
+`~/Library/Application Support/dota-translator/local-model` on a Mac); `uninstall` deletes them.
 
 If an API fails, the line goes to the no-key services, and the settings window says why. Untick that option to keep
 chat on your own server.
 
 ## Replies
 
-On Windows, Ctrl+Enter (allies) and Ctrl+Shift+Enter (all) open the reply box while Dota is in front.
+On Windows and macOS, Ctrl+Enter (allies) and Ctrl+Shift+Enter (all) open the reply box while Dota is in front.
 On KDE, choose the keys in System Settings > Keyboard > Shortcuts > *Dota Translator*. None is set for replies at first,
 because KDE's shortcuts work in every program, not only in Dota. The *Replies* tab shows the current keys. On other desktops, bind these commands (the tab has buttons to copy them):
 
@@ -125,15 +142,16 @@ because KDE's shortcuts work in every program, not only in Dota. The *Replies* t
 
 Type, press Enter, and the translation is on the clipboard: open Dota's chat and press Ctrl+V.
 *Paste and send it in Dota* does that for you (with `xdotool` on Linux), only while Dota has the focus. It simulates
-key presses, so it is off by default.
+key presses, so it is off by default. macOS asks for your consent the first time (*Accessibility*), and again after
+an update of the app.
 
 ## Recent translations
 
-Missed a line in a fight? Ctrl+Shift+H (on Windows and KDE) shows the last 15 translated lines again, with the time and your own translated replies, in place of the live ones. The same
+Missed a line in a fight? Ctrl+Shift+H (on Windows, macOS and KDE) shows the last 15 translated lines again, with the time and your own translated replies, in place of the live ones. The same
 key hides them, or they go after 20 seconds. Dota keeps the focus.
 
-On Windows all three shortcuts can be changed on the *Replies* tab: click a box and press the keys. They need Ctrl,
-Alt or Shift, or an F key, so they never get in the way of typing; the app holds them only while Dota is in front.
+On Windows and macOS all three shortcuts can be changed on the *Replies* tab: click a box and press the keys. They need Ctrl,
+Alt (Option), Shift or Cmd, or an F key, so they never get in the way of typing; the app holds them only while Dota is in front.
 
 ## Position and time
 
@@ -160,8 +178,9 @@ the settings window. The Windows `.exe` has no console, so `translate` prints no
     python3 -m unittest
     packaging/build-linux.sh        # dist/DotaTranslator-linux.tar.gz
     packaging\build-windows.bat     # dist\DotaTranslator.exe, on Windows with Python 3.11+
+    packaging/build-macos.sh        # dist/DotaTranslator-macos.tar.gz, on a Mac with Python 3.13 from python.org
 
-GitHub Actions does this for every push to `main`. To publish a release with both downloads attached, set
+GitHub Actions does this for every push to `main`. To publish a release with all downloads attached, set
 `__version__` in `dota_translator/__init__.py`, commit, push, then tag
 that same version. Installed copies will pick it up by themselves:
 
@@ -169,7 +188,8 @@ that same version. Installed copies will pick it up by themselves:
 
 ## Files
 
-Settings and API keys are in `~/.config/dota-translator/config.json`, or `%APPDATA%\dota-translator` on Windows.
+Settings and API keys are in `~/.config/dota-translator/config.json`, `%APPDATA%\dota-translator` on Windows, or
+`~/Library/Application Support/dota-translator` on a Mac.
 The file is private to your user account, not encrypted.
 Chat is not stored.
 

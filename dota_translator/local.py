@@ -1,8 +1,9 @@
 """A translation model run on this PC: what the hardware allows next to Dota, downloading it, running it.
 
 The model runs in llama.cpp's llama-server, downloaded from its GitHub releases (the Vulkan build, which drives
-NVIDIA, AMD and Intel cards on Windows and Linux, or the CPU build when there is no Vulkan). The model file comes
-from Hugging Face. Both are checked against the SHA-256 their sites publish, and kept in DATA_DIR.
+NVIDIA, AMD and Intel cards on Windows and Linux, or the CPU build when there is no Vulkan; on a Mac, the Metal
+build). The model file comes from Hugging Face. Both are checked against the SHA-256 their sites publish, and kept in
+DATA_DIR.
 
 The server runs only while the app does, at low priority, so Dota wins any contest for the processor.
 It goes on the graphics card only when the model fits beside what Dota itself needs there.
@@ -12,6 +13,7 @@ import ctypes.util
 import json
 import logging
 import os
+import platform
 import re
 import shutil
 import signal
@@ -31,11 +33,11 @@ from .config import DATA_DIR
 from .translate import TranslationError, _request
 
 log = logging.getLogger(__name__)
-WINDOWS = sys.platform == "win32"
+WINDOWS, MAC = sys.platform == "win32", sys.platform == "darwin"
 MB = 1 << 20
 
 LLAMA_REPO = "ggml-org/llama.cpp"
-LLAMA_TAG = "b13259"  # tried first; a newer release is used if this one is gone
+LLAMA_TAG = "b13372"  # tried first; the newest release is used if this one is gone
 LLAMA_API = f"https://api.github.com/repos/{LLAMA_REPO}/releases"
 LLAMA_DOWNLOADS = f"https://github.com/{LLAMA_REPO}/releases/download/"
 HF = "https://huggingface.co"
@@ -157,15 +159,25 @@ def windows_gpus() -> list[Gpu]:
     return gpus
 
 
+MACOS_MB = 6 * 1024  # what macOS, Steam and Dota's ordinary memory take
+
+
+def mac_gpus() -> list[Gpu]:
+    """Apple's chips have no graphics memory of their own: a model may use what the system and the game leave."""
+    if platform.machine() != "arm64":
+        return []
+    chip = subprocess.run(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True,
+                          text=True).stdout.strip()
+    total = ram_mb()
+    name = f"{chip or 'Apple chip'} ({total / 1024:.0f} GB less {MACOS_MB // 1024} GB for macOS)"
+    return [Gpu(name, total - MACOS_MB)]
+
+
 def ram_mb() -> int:
     if WINDOWS:
         from . import win32
         return win32.total_ram_mb()
-    try:
-        match = re.search(r"MemTotal:\s+(\d+) kB", Path("/proc/meminfo").read_text())
-        return int(match.group(1)) // 1024 if match else 0
-    except OSError:
-        return 0
+    return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // MB
 
 
 def parse_devices(text: str) -> list[Gpu]:
@@ -191,7 +203,7 @@ def merge(system: list[Gpu], seen: list[Gpu]) -> list[Gpu]:
 
 
 def detect(devices: list[Gpu] = ()) -> Hardware:
-    system = windows_gpus() if WINDOWS else linux_gpus()
+    system = windows_gpus() if WINDOWS else mac_gpus() if MAC else linux_gpus()
     gpus = merge([g for g in system if dedicated(g)], list(devices))
     return Hardware(tuple(gpus), ram_mb(), os.cpu_count() or 1)
 
@@ -254,6 +266,8 @@ def vulkan_present() -> bool:
 def runtime_asset_suffix(vulkan: bool) -> str:
     if WINDOWS:
         return "-bin-win-vulkan-x64.zip" if vulkan else "-bin-win-cpu-x64.zip"
+    if MAC:
+        return f"-bin-macos-{'arm64' if platform.machine() == 'arm64' else 'x64'}.tar.gz"
     return "-bin-ubuntu-vulkan-x64.tar.gz" if vulkan else "-bin-ubuntu-x64.tar.gz"
 
 
@@ -266,13 +280,18 @@ def pick_asset(release: dict, suffix: str) -> dict:
     return asset
 
 
-def llama_release() -> dict:
+def llama_release(suffix: str) -> dict:
+    """The pinned release, else the newest with this download. GitHub's "latest" can be one without any builds."""
+    accept = {"Accept": "application/vnd.github+json"}
     try:
-        return _request(f"{LLAMA_API}/tags/{LLAMA_TAG}", {"Accept": "application/vnd.github+json"})
+        return _request(f"{LLAMA_API}/tags/{LLAMA_TAG}", accept)
     except TranslationError as e:
         if e.code != 404:
             raise
-        return _request(f"{LLAMA_API}/latest", {"Accept": "application/vnd.github+json"})
+    for release in _request(f"{LLAMA_API}?per_page=20", accept):
+        if any(str(a.get("name", "")).endswith(suffix) for a in release.get("assets", [])):
+            return release
+    raise TranslationError(f"llama.cpp has no recent {suffix.strip('-')} download")
 
 
 def model_file_info(model: Model) -> tuple[str, str, int]:
@@ -365,7 +384,7 @@ class LocalModel:
         self.device = ""     # where it runs now
         self._hardware = None
         self._advice = (0.0, None)  # (when, Advice): finding Dota's settings is not free
-        self._process = None
+        self._process = self._guard = None
         self._cancel = threading.Event()
         self._lock = threading.RLock()
         self._busy = threading.Lock()  # one download or start at a time
@@ -487,7 +506,8 @@ class LocalModel:
         if find_server(home):
             return
         self._say("downloading", "Looking up llama.cpp…")
-        asset = pick_asset(llama_release(), runtime_asset_suffix(vulkan_present()))
+        suffix = runtime_asset_suffix(vulkan_present())
+        asset = pick_asset(llama_release(suffix), suffix)
         archive = self.folder / "downloads" / asset["name"]
         self._fetch("llama.cpp", asset["browser_download_url"], archive, str(asset.get("digest")),
                     int(asset.get("size") or 0))
@@ -551,8 +571,13 @@ class LocalModel:
                 from . import win32
                 win32.end_with_us(int(process._handle))
             else:
+                if MAC:  # no Python between fork and exec there: it is not safe in a program with windows
+                    command = ["/usr/bin/nice", "-n", "10", *command]
                 process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=out, stderr=out,
-                                           preexec_fn=_below_dota, cwd=server.parent)
+                                           preexec_fn=None if MAC else _below_dota, cwd=server.parent)
+                if MAC:  # its input closes when this app ends in any way, and then it ends the server
+                    self._guard = subprocess.Popen(["/bin/sh", "-c", f"read _; kill {process.pid}"],
+                                                   stdin=subprocess.PIPE)
         with self._lock:
             self._process, self.device = process, device
         url = f"http://127.0.0.1:{port}"
@@ -561,6 +586,7 @@ class LocalModel:
             if self._process is not process:
                 raise Stopped()
             if process.poll() is not None:
+                self._drop_guard()
                 raise TranslationError(failure(logfile.read_text(encoding="utf-8", errors="replace"),
                                                process.returncode))
             try:
@@ -573,6 +599,13 @@ class LocalModel:
         self.stop()
         raise TranslationError("llama-server did not get ready in three minutes")
 
+    def _drop_guard(self):
+        """Once its server is gone, before the number it would end belongs to another program."""
+        guard, self._guard = self._guard, None
+        if guard:
+            guard.kill()
+            guard.communicate()
+
     def stop(self):
         with self._lock:
             process, self._process, self.url = self._process, None, ""
@@ -582,6 +615,7 @@ class LocalModel:
                 process.wait(10)
             except subprocess.TimeoutExpired:
                 process.kill()
+        self._drop_guard()
         if self.state in ("running", "starting"):
             self._say("idle", "Stopped.")
 

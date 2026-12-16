@@ -1,6 +1,7 @@
 """Updates from GitHub Releases.
 
-A newer release is downloaded beside the program and checked against the SHA-256 GitHub publishes for it.
+Once the player agrees, a newer release is downloaded beside the program and checked against the SHA-256 GitHub
+publishes for it.
 The files are swapped the next time the app starts, so a running copy is never changed under its feet.
 A git checkout or a folder we may not write to is left alone: there the app only says what is new.
 """
@@ -23,19 +24,28 @@ from .translate import TranslationError, _request
 
 log = logging.getLogger(__name__)
 REPO = "zefir6/dota2-translator"
+HOME = f"https://github.com/{REPO}"
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
-DOWNLOADS = f"https://github.com/{REPO}/releases/download/"
-PAGE = f"https://github.com/{REPO}/releases/latest"
+DOWNLOADS = f"{HOME}/releases/download/"
+PAGE = f"{HOME}/releases/latest"
+# What the settings say about the program: (text, where it leads)
+ABOUT = (("Dota Translator on GitHub", HOME),
+         ("Free software under the GNU GPL, version 3 or later", f"{HOME}/blob/main/LICENSE"),
+         ("Made by zefir6", "https://github.com/zefir6"))
 MAX_SIZE = 200 * 1024 * 1024
 FROZEN = bool(getattr(sys, "frozen", False))
 if sys.platform == "win32":
     ASSET, PARTS = "DotaTranslator-windows.zip", ("DotaTranslator.exe", "README.md", "LICENSE", "THIRD_PARTY.md")
+elif sys.platform == "darwin":  # a .zip would lose the links and permissions inside the app
+    ASSET, PARTS = "DotaTranslator-macos.tar.gz", ("Dota Translator.app",)
 else:
     ASSET, PARTS = "DotaTranslator-linux.tar.gz", ("dota_translator", "dota-translator", "README.md", "LICENSE",
                                                    "THIRD_PARTY.md")
 
 
 def program_dir() -> Path:
+    if FROZEN and sys.platform == "darwin":
+        return Path(sys.executable).parents[3]  # the folder with the .app
     return Path(sys.executable).parent if FROZEN else Path(__file__).resolve().parent.parent
 
 
@@ -49,25 +59,30 @@ def version_key(text: str) -> tuple[int, ...]:
 
 
 def can_install(root: Path) -> bool:
-    if (root / ".git").exists() or (sys.platform == "win32" and not FROZEN):
+    if (root / ".git").exists() or (sys.platform in ("win32", "darwin") and not FROZEN):
         return False
     return os.access(root, os.W_OK)
 
 
 class Updater:
-    """check() may run on any thread; the windows just read .text and .ready."""
+    """check() and fetch() may run on any thread; the windows just read .text, .found and .ready."""
 
     def __init__(self, root: Path | None = None):
         self.root = root or program_dir()
         self.text = f"Version {__version__}"
-        self.ready = ""  # the version waiting for a restart
+        self.found = ""  # a newer version
+        self.ready = ""  # the same, once it waits for a restart
+        self._asset = None
         self._lock = threading.Lock()
 
+    def busy(self) -> bool:
+        return self._lock.locked()
+
     def check(self) -> bool:
-        """True when a new version has just been made ready or found."""
+        """True when there is a newer version. Downloads nothing."""
         with self._lock:
             if self.ready:
-                return False
+                return True
             self.text = f"Version {__version__}, checking for updates…"
             try:
                 return self._check()
@@ -75,6 +90,22 @@ class Updater:
                 log.warning("update check failed: %s", e)
                 self.text = f"Version {__version__}. Update check failed: {e}"
                 return False
+
+    def fetch(self) -> bool:
+        """Download the version found. True when it is ready for a restart."""
+        with self._lock:
+            if self.ready:
+                return True
+            self.text = f"Downloading version {self.found}…"
+            try:
+                self._stage(self.found, self._asset)
+            except Exception as e:
+                log.warning("update failed: %s", e)
+                self.text = f"Version {self.found} could not be downloaded: {e}"
+                return False
+            self.ready = self.found
+            self.text = f"Version {self.ready} is ready. It installs the next time the app starts."
+            return True
 
     def _check(self) -> bool:
         try:
@@ -89,16 +120,11 @@ class Updater:
             self.text = f"Version {__version__}, up to date."
             return False
         version = tag.removeprefix("v")
-        if not can_install(self.root):
-            self.text = f"Version {version} is out: {PAGE}"
-            return True
         asset = next((a for a in release.get("assets", []) if a.get("name") == ASSET), None)
-        if not asset:
+        if not asset and can_install(self.root):
             raise ValueError(f"release {tag} has no {ASSET}")
-        self.text = f"Downloading version {version}…"
-        self._stage(version, asset)
-        self.ready = version
-        self.text = f"Version {version} is ready. It installs the next time the app starts."
+        self._asset, self.found = asset, version
+        self.text = f"Version {version} is out. This is version {__version__}."
         return True
 
     def _stage(self, version: str, asset: dict):
@@ -213,11 +239,14 @@ def apply(root: Path | None = None) -> bool:
 
 
 def start_again(argv: list[str]):
-    """Start the program on disk in place of this one. On Windows the caller still has to exit."""
+    """Start the program on disk in place of this one. On Windows and macOS the caller still has to exit."""
     if FROZEN:
         # Otherwise PyInstaller takes the new process for a child of this one
         env = {**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"}
-        subprocess.Popen([sys.executable, *argv], env=env, close_fds=True)
+        command = [sys.executable]
+        if sys.platform == "darwin":
+            command = ["/usr/bin/open", "-n", str(program_dir() / PARTS[0]), "--args"]
+        subprocess.Popen([*command, *argv], env=env, close_fds=True)
     else:
         launcher = program_dir() / "dota-translator"
         os.execv(sys.executable, [sys.executable, str(launcher), *argv])
