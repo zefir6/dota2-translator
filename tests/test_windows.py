@@ -16,7 +16,8 @@ class Windows(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.config = Config(Path(tmp.name) / "config.json")
+        self.tmp = Path(tmp.name)
+        self.config = Config(self.tmp / "config.json")
         self.config["port"] = 0
 
     def test_clipboard(self):
@@ -44,11 +45,34 @@ class Windows(unittest.TestCase):
 
     def test_whole_app(self):
         from dota_translator import win32, win_app
-        with mock.patch.object(gsi, "find_dota", return_value=None):
-            app = win_app.App(self.config)
+        # Never this PC's own Dota, also not when the app looks again later; a folder typed in is checked for real
+        find = gsi.find_dota
+        patch = mock.patch.object(gsi, "find_dota", side_effect=lambda configured="", home=None:
+                                  find(configured) if configured else None)
+        patch.start()
+        self.addCleanup(patch.stop)
+        app = win_app.App(self.config)
         self.addCleanup(app.quit)
         app.config["port"] = app.core.server.port
         app.show_settings()
+        settings = app.settings
+        dota = self.tmp / "dota 2 beta/game/dota"
+        (dota / "cfg").mkdir(parents=True)
+        settings.dota_manual.set(True)
+        settings._dota_manual()
+        settings.dota_dir.set(str(self.tmp / "dota 2 beta"))
+        self.assertEqual(app.core.dota, dota)
+        self.assertTrue((dota / "cfg/gamestate_integration" / gsi.CFG_NAME).exists())
+        settings.dota_manual.set(False)
+        settings._dota_manual()
+        self.assertEqual(app.config["dota_dir"], "")
+        app.config.engine(app.config["engine"])["model"] = "a"
+        settings._more = ["z"]
+        settings.model.configure(values=["a", win_app.MORE_MODELS])
+        settings.model.set(win_app.MORE_MODELS)
+        settings._model_picked()
+        self.assertEqual(list(settings.model.cget("values")), ["a", "z"])
+        self.assertEqual(settings.fields["model"].get(), "a")
         row = app.overlay.line(None, ("Blue", "#3375FF"), "team", "let's rosh", "го рошан")
         app.open_reply("all")
         app.root.update()

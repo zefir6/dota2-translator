@@ -67,7 +67,8 @@ ENGINES = {
     "groq": Engine("Groq (free tier)", "https://api.groq.com/openai/v1", key_url="https://console.groq.com/keys",
                    key_prefixes=("gsk_",), note="Free within rate limits, and very fast."),
     "openrouter": Engine("OpenRouter", "https://openrouter.ai/api/v1", "anthropic/claude-haiku-5.5", suggested=(
-        "anthropic/claude-haiku-5.5", "openai/gpt-6-luna", "deepseek/deepseek-v4.1-flash"),
+        "anthropic/claude-haiku-5.5", "openai/gpt-6-luna", "deepseek/deepseek-v4.1-flash", "~z-ai/glm-flash-latest",
+        "openai/gpt-oss-120b", "~z-ai/glm-latest"),
         key_url="https://openrouter.ai/keys", key_prefixes=("sk-or-",),
         note="One key for many companies' models. Paid: add credit first."),
     "deepseek": Engine("DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat", suggested=("deepseek-chat",),
@@ -75,6 +76,11 @@ ENGINES = {
     "mistral": Engine("Mistral", "https://api.mistral.ai/v1", "mistral-small-latest",
                       suggested=("mistral-small-latest",), key_url="https://console.mistral.ai/api-keys",
                       note="Has a free plan with low limits."),
+    "privatemode": Engine("Privatemode (confidential)", "https://proxyless-api.privatemode.ai/v1", "glm-flash-latest",
+                          suggested=("glm-flash-latest", "gpt-oss-120b", "glm-latest"),
+                          key_url="https://portal.privatemode.ai",
+                          note="Runs the model in encrypted memory and keeps no data. Paid. For encryption checked "
+                               "on this PC, run Privatemode's proxy and set the address to http://localhost:8080/v1."),
     "custom": Engine("Custom / local server (OpenAI-compatible)", "http://localhost:11434/v1", needs_key=False,
                      suggested=(LOCAL_MODEL,), key_url="https://ollama.com/download",
                      note=f"Runs on your own PC, nothing leaves it. Easiest: install Ollama, then in a terminal run "
@@ -96,7 +102,7 @@ Reply with JSON only: {{"lang": "<ISO 639-1 code of the message's language>", "t
 
 
 _NOT_CHAT = re.compile(r":batch|image|banana|audio|realtime|transcri|tts|whisper|embed|moderation|guard|vision|"
-                       r"codex|dall-e|sora|veo|omni|rerank|ocr|search", re.I)
+                       r"codex|dall-e|sora|veo|omni|rerank|ocr|search|voxtral", re.I)
 _FAST = re.compile(r"haiku|luna|flash|mini(?!max)|nano|small|lite|instant|fast", re.I)
 
 
@@ -110,6 +116,14 @@ def suggest_models(engine_id: str, ids: list[str], limit: int = 10) -> list[str]
     if ours and len(ids) > 150:  # a whole catalogue: everything in it calls itself fast
         return ours
     return (ours + fast or chat)[:limit]
+
+
+MORE_MODELS = "Show all models…"  # the last menu entry when the server has more than the menu shows
+
+
+def more_models(menu: list, ids: list[str]) -> list[str]:
+    """The server's other chat models, for when the short menu is not enough."""
+    return sorted((m for m in ids if m not in menu and not _NOT_CHAT.search(m)), key=str.casefold)
 
 
 class TranslationError(Exception):
@@ -241,6 +255,12 @@ class Connected:
     translation: "Translation"
     seconds: float
     note: str = ""
+    more: list = ()          # the rest of the server's chat models
+
+    @property
+    def offered(self) -> list:
+        """The menu, ending in MORE_MODELS when there is more to show."""
+        return [*self.menu, MORE_MODELS] if self.more else list(self.menu)
 
     def describe(self) -> str:
         about = f"{self.seconds:.1f} s" + (f", {self.model}" if self.model else "")
@@ -460,7 +480,7 @@ class Translator:
             raise TranslationError(no_models_help(base) if engine_id == "custom" else
                                    f"{engine.name} lists no models for translating text.")
         translation = self.test(engine_id, base_url=base, model=model)
-        return Connected(model, base, menu, translation, time.monotonic() - started, note)
+        return Connected(model, base, menu, translation, time.monotonic() - started, note, more_models(menu, ids))
 
     def _run(self, engine_id, text, target, context, override=None):
         if ENGINES[engine_id].kind == "google":
@@ -556,6 +576,8 @@ class Translator:
         extra = {"response_format": {"type": "json_object"}}
         if engine_id in ("custom", "local"):
             extra["chat_template_kwargs"] = {"enable_thinking": False}  # llama.cpp, vLLM
+        elif engine_id == "privatemode" and "glm" in model:  # thinks at "max" unless told not to
+            extra["reasoning_effort"] = "none"
         elif engine_id != "openrouter" and re.search(r"gpt-[5-9]|gpt-oss|^o\d|gemini", model):
             extra["reasoning_effort"] = "low"
         options = [extra, {}]
