@@ -58,11 +58,23 @@ class Update(unittest.TestCase):
         with mock.patch.object(update, "_request", return_value={"tag_name": tag, "assets": [asset]}):
             return self.updater.check()
 
+    def get(self, **changes):
+        self.assertTrue(self.check(**changes))
+        return self.updater.fetch()
+
     def content(self):
         return {p.read_text() for p in self.root.rglob("*") if p.is_file()}
 
-    def test_download_then_swap_at_start(self):
+    def test_looking_installs_nothing(self):
+        """The player may say no."""
         self.assertTrue(self.check())
+        self.assertEqual((self.updater.found, self.updater.ready), ("99.0.0", ""))
+        self.assertFalse(update.staging(self.root).exists())
+        self.assertFalse(update.apply(self.root))
+        self.assertEqual(self.content(), {"old"})
+
+    def test_download_then_swap_at_start(self):
+        self.assertTrue(self.get())
         self.assertEqual(self.updater.ready, "99.0.0")
         self.assertEqual((self.root / LAST).read_text(), "old")  # nothing changes while running
         self.assertTrue(update.apply(self.root))
@@ -83,13 +95,13 @@ class Update(unittest.TestCase):
         for change in ({"digest": "sha256:" + "0" * 64}, {"digest": None},
                        {"browser_download_url": "https://example.com/x"}):
             with self.assertLogs("dota_translator.update", "WARNING"):
-                self.assertFalse(self.check(**change))
+                self.assertFalse(self.get(**change))
             self.assertFalse(self.updater.ready)
             self.assertFalse(update.apply(self.root))
         self.assertEqual(self.content(), {"old"})
 
     def test_tampered_after_download(self):
-        self.check()
+        self.get()
         (update.staging(self.root) / update.ASSET).write_bytes(b"x")
         with self.assertLogs("dota_translator.update", "WARNING"):
             self.assertFalse(update.apply(self.root))
@@ -97,14 +109,14 @@ class Update(unittest.TestCase):
 
     def test_incomplete_release_keeps_the_old_version(self):
         self.pack("new", update.PARTS[1:])
-        self.check()
+        self.get()
         with self.assertLogs("dota_translator.update", "WARNING"):
             self.assertFalse(update.apply(self.root))
         self.assertFalse(update.apply(self.root))
         self.assertEqual(self.content(), {"old"})
 
     def test_failure_half_way_is_undone(self):
-        self.check()
+        self.get()
         real, calls = update.os.replace, []
 
         def replace(a, b):
@@ -123,8 +135,7 @@ class Update(unittest.TestCase):
         (self.root / ".git").mkdir()
         self.assertTrue(self.check())
         self.assertIn("99.0.0 is out", self.updater.text)
-        self.assertFalse(self.updater.ready)
-        self.assertFalse(update.staging(self.root).exists())
+        self.assertFalse(update.can_install(self.root))
 
     def test_no_release_yet(self):
         error = TranslationError("HTTP 404")

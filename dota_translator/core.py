@@ -9,14 +9,15 @@ import logging
 import os
 import threading
 import time
+import webbrowser
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import gsi, hud
 from .local import LocalModel
-from .update import Updater
 from .translate import LANGUAGES, TranslationError, Translator, needs_translation, script_language
+from .update import PAGE, Updater, can_install
 
 log = logging.getLogger(__name__)
 SAMPLES = [("го рошан после драки", 0, "team"), ("tem uma ward aqui", 2, "team"),
@@ -112,21 +113,47 @@ class Core:
         elif self.local.url or self.local.state == "starting":
             threading.Thread(target=self.local.stop, daemon=True).start()
 
-    def watch_updates(self):
-        """Look for a new version soon after the start and every six hours, but not during a match."""
-        def loop():
-            wait = 10
-            while not self._closing.wait(wait):
-                if not self.config["auto_update"] or (self.server and self.server.in_match):
-                    wait = 300
-                    continue
-                if self.updater.check():
-                    self.call(self.overlay.notice, self.updater.text)
-                wait = 6 * 3600
-        threading.Thread(target=loop, daemon=True).start()
+    def _in_match(self) -> bool:
+        return bool(self.server and self.server.in_match)
 
-    def check_updates(self):
-        threading.Thread(target=self.updater.check, daemon=True).start()
+    def watch_updates(self, ask):
+        """Look for a new version once, soon after the start but never during a match. ask() puts it to the player."""
+        def run():
+            wait = 10
+            while not self._closing.wait(wait) and self.config["auto_update"]:
+                if not self._in_match():
+                    if self.updater.check():
+                        self.call(ask)
+                    return
+                wait = 60
+        threading.Thread(target=run, daemon=True).start()
+
+    def update_label(self) -> str:
+        """What update() does next, for its button."""
+        if self.updater.ready:
+            return "Restart and update"
+        if self.updater.found:
+            return "Update now" if can_install(self.updater.root) else "Open the download page"
+        return "Check now"
+
+    def update(self, restart):
+        """Look for a new version, or download the one found and restart() into it."""
+        updater = self.updater
+
+        def install():
+            self.call(self.overlay.notice, f"Downloading version {updater.found}…")
+            if updater.fetch() and not self._in_match():
+                self.call(restart)
+            else:
+                self.call(self.overlay.notice, updater.text)
+        if updater.busy():
+            return
+        if updater.ready:
+            restart()
+        elif updater.found and not can_install(updater.root):
+            webbrowser.open(PAGE)
+        else:
+            threading.Thread(target=install if updater.found else updater.check, daemon=True).start()
 
     def close(self):
         self._closing.set()

@@ -232,9 +232,7 @@ class Settings:
         self._combo("Reply in", "reply_lang", {"auto": "Same language they last used", **LANGUAGES})
         self._combo("Engine", "engine", {k: e.label for k, e in ENGINES.items()}, self._show_engine)
         self.note = self._wide(ttk.Label(self.grid, wraplength=520, foreground="#666666"))
-        self.link = self._wide(ttk.Label(self.grid, foreground="#0066cc", cursor="hand2",
-                                         font=(native.FONT, 9, "underline")))
-        self.link.bind("<Button-1>", lambda _event: webbrowser.open(ENGINES[self.config["engine"]].key_url))
+        self.link = self._link("", lambda: ENGINES[self.config["engine"]].key_url)
 
         # The model run on this PC
         first = self._row
@@ -318,10 +316,12 @@ class Settings:
         self.dota_rows = self.grid.grid_slaves(row=self._row - 1)
         self.dota_dir.trace_add("write", lambda *_: self.core.set_dota_dir(self.dota_dir.get().strip()))
 
-        self._page("Updates")
-        self._check("Look for new versions and download them", "auto_update")
+        self._page("About")
         self.version = self._wide(ttk.Label(self.grid, wraplength=520))
-        self.update_button = self._wide(ttk.Button(self.grid, command=self._update))
+        self.update_button = self._wide(ttk.Button(self.grid, command=lambda: self.core.update(app.restart_for_update)))
+        self._check("Check for updates when the app starts", "auto_update")
+        for text, url in update.ABOUT:
+            self._link(text, lambda url=url: url)
         self._show_engine()
         self._dota_shown()
         self._placed()
@@ -332,6 +332,12 @@ class Settings:
         widget.grid(row=self._row, column=0, columnspan=2, sticky="w", pady=3)
         self._row += 1
         return widget
+
+    def _link(self, text, url):
+        link = self._wide(ttk.Label(self.grid, text=text, foreground="#0066cc", cursor="hand2",
+                                    font=(native.FONT, 9, "underline")))
+        link.bind("<Button-1>", lambda _event: webbrowser.open(url()))
+        return link
 
     def _page(self, title):
         """Start a tab. Everything added after this lands in it."""
@@ -483,9 +489,8 @@ class Settings:
                 self.local_bar.configure(value=model.progress or 0)
                 self.local_state.configure(text=model.text)
             self.dota_info.configure(text=self.core.dota_text())
-            updater = self.core.updater
-            self.version.configure(text=updater.text)
-            self.update_button.configure(text="Restart and update" if updater.ready else "Check now")
+            self.version.configure(text=self.core.updater.text)
+            self.update_button.configure(text=self.core.update_label())
             self.window.after(1000, self._tick)
 
     def _dota_shown(self):
@@ -505,12 +510,6 @@ class Settings:
                                          initialdir=self.dota_dir.get().strip() or str(self.core.dota or ""))
         if folder:
             self.dota_dir.set(str(Path(folder)))  # Tk gives it with / on Windows too
-
-    def _update(self):
-        if self.core.updater.ready:
-            self.app.restart_for_update()
-        else:
-            self.core.check_updates()
 
     def _show_engine(self, keep_result=False):
         engine_id = self.config["engine"]
@@ -672,7 +671,7 @@ class App:
         self.core = Core(config, self.call, self.overlay, self.deliver)
         self.reply_box = ReplyBox(self.root, config, self.overlay, self.core.reply)
         self.core.connect(lambda command: self.call(self.command, command))
-        self.core.watch_updates()
+        self.core.watch_updates(self.ask_update)
         self.hotkeys = native.Hotkeys(self.root, lambda: self.config["hotkeys"],
                                       lambda: dict(self.config["shortcuts"]),
                                       lambda action: self.call(self.command, action.replace("_", "-")))
@@ -706,9 +705,29 @@ class App:
     def show_settings(self):
         if self.settings is None or not self.settings.window.winfo_exists():
             self.settings = Settings(self)
-        self.settings.window.deiconify()
-        self.settings.window.lift()
-        self.settings.window.focus_force()
+        self._present(self.settings.window)
+
+    def _present(self, window):
+        window.deiconify()
+        window.lift()
+        window.focus_force()
+
+    def ask_update(self):
+        """In a window of our own: the overlay would stand still behind a message box."""
+        window = tk.Toplevel(self.root)
+        window.title("Dota Translator")
+        window.resizable(False, False)
+        box = ttk.Frame(window, padding=18)
+        box.pack()
+        ttk.Label(box, text=f"{self.core.updater.text}\nDo you want to update?").pack(anchor="w", pady=(0, 14))
+
+        def update_now():
+            window.destroy()
+            self.core.update(self.restart_for_update)
+        ttk.Button(box, text=self.core.update_label(), command=update_now).pack(side="right")
+        ttk.Button(box, text="Not now", command=window.destroy).pack(side="right", padx=8)
+        window.bind("<Escape>", lambda _event: window.destroy())
+        self._present(window)
 
     def deliver(self, text, channel):
         if not native.copy(text):

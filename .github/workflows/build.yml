@@ -137,7 +137,8 @@ jobs:
           path: dist
           merge-multiple: true
       - run: cd dist && sha256sum DotaTranslator-* > SHA256SUMS.txt
-      - run: gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes
+      - run: gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes "$NOTES" --generate-notes
         env:
+          NOTES: "**The macOS version is untested:** nobody has played a match with it yet. Reports are welcome."
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}

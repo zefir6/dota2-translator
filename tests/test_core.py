@@ -109,6 +109,17 @@ class CoreFlow(Base):
         with mock.patch.object(self.core.translator, "translate", return_value=translate.Translation(out, lang, "x")):
             self.core.incoming(gsi.ChatMessage(text, 0, "team"))
 
+    def test_an_update_never_restarts_a_match(self):
+        self.core.updater, restart = mock.Mock(ready="", text="ready"), mock.Mock()
+        self.core.updater.busy.return_value = False
+        with mock.patch.object(core, "can_install", return_value=True), \
+                mock.patch.object(core.threading, "Thread", lambda target, daemon: mock.Mock(start=target)):
+            for in_match in (True, False):
+                restart.assert_not_called()
+                self.core.server = mock.Mock(in_match=in_match)
+                self.core.update(restart)
+        restart.assert_called_once_with()
+
     def test_foreign_line_is_shown_then_replaced(self):
         self.say("го мид", "go mid", "ru")
         first, second = self.overlay.line.call_args_list

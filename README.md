@@ -57,7 +57,7 @@ work the same way; GNOME goes through X11. Those three are untested.
 
 ### macOS
 
-For Macs with Apple silicon.
+For Macs with Apple silicon. This version is untested: nobody has played a match with it yet.
 
 1. Unpack `DotaTranslator-macos.tar.gz` and move **Dota Translator** to Applications.
 2. Open it. It is not notarized by Apple, so macOS stops it the first time: go to **System Settings > Privacy &
@@ -81,10 +81,10 @@ and use **Quit** at the bottom to stop it.
 
 ### Update and remove
 
-The app looks for a new [release](https://github.com/zefir6/dota2-translator/releases) when it starts and every six
-hours, never during a match. It downloads it, checks it against the SHA-256 GitHub publishes, and installs it the
-next time the app starts. *Restart and update* in the settings does that at once. The check can be turned off there;
-it sends nothing but an ordinary request to GitHub. A git checkout is never changed: use `git pull`.
+The app looks for a new [release](https://github.com/zefir6/dota2-translator/releases) when it starts, but never during
+a match, and asks whether you want it. If you do, it downloads it, checks it against the SHA-256 GitHub publishes, and
+restarts. The **About** tab of the settings has **Check now**, and a box to turn off the check at the start; it sends
+nothing but an ordinary request to GitHub. A git checkout is never changed: use `git pull`.
 
 To remove the app, run `dota-translator uninstall`
 (`DotaTranslator.exe uninstall` in a Windows terminal,

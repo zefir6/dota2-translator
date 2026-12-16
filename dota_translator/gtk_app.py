@@ -41,7 +41,7 @@ class App(Gtk.Application):
         self.reply_box = ReplyBox(self.config, self.overlay, self.core.reply)
         self.hold()  # keep running with no window open
         self.core.connect()
-        self.core.watch_updates()
+        self.core.watch_updates(self.ask_update)
 
     def do_shutdown(self):
         self.core.close()
@@ -66,6 +66,19 @@ class App(Gtk.Application):
             self.settings = SettingsWindow(self)
             self.settings.connect("destroy", lambda *_: setattr(self, "settings", None))
         self.settings.present()
+
+    def ask_update(self):
+        dialog = Gtk.MessageDialog(title="Dota Translator", transient_for=self.settings,
+                                   message_type=Gtk.MessageType.QUESTION, text=self.core.updater.text,
+                                   secondary_text="Do you want to update?")
+        dialog.add_buttons("Not now", Gtk.ResponseType.CANCEL, self.core.update_label(), Gtk.ResponseType.ACCEPT)
+
+        def answered(_dialog, response):
+            dialog.destroy()
+            if response == Gtk.ResponseType.ACCEPT:
+                self.core.update(self.restart_for_update)
+        dialog.connect("response", answered)
+        dialog.present()
 
     def restart_for_update(self):
         self.restart = True
