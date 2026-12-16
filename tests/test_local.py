@@ -110,6 +110,23 @@ class Detection(unittest.TestCase):
         self.assertEqual([local.dota_vram_mb(h) for h in (0, 1080, 1440, 2160)], [4500, 3512, 4512, 5512])
 
 
+class Release(unittest.TestCase):
+    def test_pinned_release_gone(self):
+        builds = {"tag_name": "b2", "assets": [{"name": "llama-b2-bin-win-cpu-x64.zip"}]}
+        listing = [{"tag_name": "v1.2.0", "assets": [{"name": "nightly-tag.txt"}]}, builds]
+
+        def request(url, *_args):
+            if "/tags/" in url:
+                error = translate.TranslationError("HTTP 404")
+                error.code = 404
+                raise error
+            return listing
+        with mock.patch.object(local, "_request", request):
+            self.assertIs(local.llama_release("-bin-win-cpu-x64.zip"), builds)
+            with self.assertRaisesRegex(translate.TranslationError, "no recent"):
+                local.llama_release("-bin-none.zip")
+
+
 class Advice(unittest.TestCase):
     def test_table(self):
         cases = {  # (VRAM GB, RAM GB, Dota height) -> (model, device)
@@ -251,7 +268,7 @@ class Running(WithFiles):
             "browser_download_url": f"{self.base}/llama.tar.gz",
             "digest": "sha256:" + hashlib.sha256(self.archive).hexdigest()}]}
         info = (f"{self.base}/model.gguf", "sha256:" + hashlib.sha256(self.weights).hexdigest(), len(self.weights))
-        for target, value in (("llama_release", lambda: self.release), ("model_file_info", lambda m: info),
+        for target, value in (("llama_release", lambda suffix: self.release), ("model_file_info", lambda m: info),
                               ("LLAMA_DOWNLOADS", self.base), ("vulkan_present", lambda: True),
                               ("linux_gpus", lambda: [local.Gpu("NVIDIA GeForce RTX 3060", 12288)]),
                               ("ram_mb", lambda: 16384)):

@@ -35,7 +35,7 @@ WINDOWS = sys.platform == "win32"
 MB = 1 << 20
 
 LLAMA_REPO = "ggml-org/llama.cpp"
-LLAMA_TAG = "b13259"  # tried first; a newer release is used if this one is gone
+LLAMA_TAG = "b13372"  # tried first; the newest release is used if this one is gone
 LLAMA_API = f"https://api.github.com/repos/{LLAMA_REPO}/releases"
 LLAMA_DOWNLOADS = f"https://github.com/{LLAMA_REPO}/releases/download/"
 HF = "https://huggingface.co"
@@ -266,13 +266,18 @@ def pick_asset(release: dict, suffix: str) -> dict:
     return asset
 
 
-def llama_release() -> dict:
+def llama_release(suffix: str) -> dict:
+    """The pinned release, else the newest with this download. GitHub's "latest" can be one without any builds."""
+    accept = {"Accept": "application/vnd.github+json"}
     try:
-        return _request(f"{LLAMA_API}/tags/{LLAMA_TAG}", {"Accept": "application/vnd.github+json"})
+        return _request(f"{LLAMA_API}/tags/{LLAMA_TAG}", accept)
     except TranslationError as e:
         if e.code != 404:
             raise
-        return _request(f"{LLAMA_API}/latest", {"Accept": "application/vnd.github+json"})
+    for release in _request(f"{LLAMA_API}?per_page=20", accept):
+        if any(str(a.get("name", "")).endswith(suffix) for a in release.get("assets", [])):
+            return release
+    raise TranslationError(f"llama.cpp has no recent {suffix.strip('-')} download")
 
 
 def model_file_info(model: Model) -> tuple[str, str, int]:
@@ -487,7 +492,8 @@ class LocalModel:
         if find_server(home):
             return
         self._say("downloading", "Looking up llama.cpp…")
-        asset = pick_asset(llama_release(), runtime_asset_suffix(vulkan_present()))
+        suffix = runtime_asset_suffix(vulkan_present())
+        asset = pick_asset(llama_release(suffix), suffix)
         archive = self.folder / "downloads" / asset["name"]
         self._fetch("llama.cpp", asset["browser_download_url"], archive, str(asset.get("digest")),
                     int(asset.get("size") or 0))
