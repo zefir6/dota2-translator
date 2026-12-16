@@ -28,7 +28,7 @@ packages() {
 }
 
 check_system() {
-    [ "$(uname -s)" = Linux ] || die "this installer is for Linux. Windows: https://github.com/zefir6/dota2-translator/releases"
+    [ "$(uname -s)" = Linux ] || die "this installer is for Linux. Windows and macOS: https://github.com/zefir6/dota2-translator/releases"
     [ "$(id -u)" -ne 0 ] || die "run it as your normal user, without sudo"
     for tool in curl tar sha256sum; do
         command -v "$tool" >/dev/null || die "$tool is missing"

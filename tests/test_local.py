@@ -241,6 +241,9 @@ class Download(WithFiles):
             update.download(f"{self.base}/f", self.tmp / "f", "sha256:" + "0" * 64, 1 << 20)
 
 
+SYSTEM_GPUS = "mac_gpus" if sys.platform == "darwin" else "linux_gpus"
+
+
 @unittest.skipIf(sys.platform == "win32", "the stand-in llama-server is a script")
 class Running(WithFiles):
     """Download, start, translate and stop, against stand-ins for GitHub, Hugging Face and llama-server."""
@@ -270,7 +273,7 @@ class Running(WithFiles):
         info = (f"{self.base}/model.gguf", "sha256:" + hashlib.sha256(self.weights).hexdigest(), len(self.weights))
         for target, value in (("llama_release", lambda suffix: self.release), ("model_file_info", lambda m: info),
                               ("LLAMA_DOWNLOADS", self.base), ("vulkan_present", lambda: True),
-                              ("linux_gpus", lambda: [local.Gpu("NVIDIA GeForce RTX 3060", 12288)]),
+                              (SYSTEM_GPUS, lambda: [local.Gpu("NVIDIA GeForce RTX 3060", 12288)]),
                               ("ram_mb", lambda: 16384)):
             patch = mock.patch.object(local, target, value)
             patch.start()
@@ -309,8 +312,13 @@ class Running(WithFiles):
         self.assertEqual(self.runs()[-1]["args"][-4:], ["--device", "none", "-ngl", "0"])
         self.assertIn("on the processor", self.local.text)
         self.local.choose(device="auto")
-        with mock.patch.dict("os.environ", {"FAKE_LLAMA_FAIL": "1"}):
+        guards, drop = [], self.local._drop_guard
+        with mock.patch.dict("os.environ", {"FAKE_LLAMA_FAIL": "1"}), \
+                mock.patch.object(self.local, "_drop_guard", lambda: (guards.append(self.local._guard), drop())):
             self.local.start()
+        # On a Mac: none left that would later end whatever program got the failed server's number
+        self.assertTrue(all(g.returncode is not None for g in guards if g))
+        self.assertEqual(any(guards), sys.platform == "darwin")
         self.assertEqual(self.local.state, "running")
         self.assertIn("graphics card did not work", self.local.text)
 
@@ -320,7 +328,7 @@ class Running(WithFiles):
         (dota / "cfg").mkdir(parents=True)
         (dota / "cfg/video.txt").write_text('"setting.defaultresheight" "2160"')
         self.config["dota_dir"] = str(dota)
-        with mock.patch.object(local, "linux_gpus", lambda: [local.Gpu("NVIDIA GeForce RTX 3060", 8192)]):
+        with mock.patch.object(local, SYSTEM_GPUS, lambda: [local.Gpu("NVIDIA GeForce RTX 3060", 8192)]):
             self.local.hardware(refresh=True)
             self.local.start()
         self.assertEqual(self.local.device, "cpu")

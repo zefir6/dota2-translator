@@ -1,18 +1,19 @@
 """Command line. Picks the front end for this system."""
 import argparse
 import logging
+import os
 import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-from . import __version__, gsi, kde
+from . import __version__, gsi, kde, update
 from .config import DATA_DIR, Config
 from .translate import TranslationError, Translator
 
 APP_ID = "io.github.dota_translator"
-WINDOWS = sys.platform == "win32"
+LINUX = sys.platform not in ("win32", "darwin")
 
 
 def desktop_file() -> Path:
@@ -20,7 +21,7 @@ def desktop_file() -> Path:
 
 
 def install(config) -> int:
-    if not WINDOWS:
+    if LINUX:
         install_menu_entry()
     dota = gsi.find_dota(config["dota_dir"])
     if not dota:
@@ -100,7 +101,7 @@ def uninstall(config) -> int:
     dota = gsi.find_dota(config["dota_dir"])
     if dota:
         gsi.uninstall(dota)
-    if not WINDOWS:
+    if LINUX:
         desktop_file().unlink(missing_ok=True)
         reload_menu()
     print("Removed the feed config.")
@@ -129,9 +130,12 @@ def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     args = parser.parse_args(argv)
     config = Config()
-    # The packaged Windows program has no console
+    # The packaged Windows program has no console, and what the Mac one says goes nowhere unless run in a terminal
+    unseen = sys.stderr is None or (update.FROZEN and not sys.stderr.isatty())
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
-                        filename=config.path.with_name("app.log") if sys.stderr is None else None)
+                        filename=config.path.with_name("app.log") if unseen else None)
+    if sys.platform == "darwin":  # Python from python.org looks for certificates of its own, missing on other Macs
+        os.environ.setdefault("SSL_CERT_FILE", "/etc/ssl/cert.pem")
     if args.command == "install":
         return install(config)
     if args.command == "uninstall":
@@ -153,9 +157,9 @@ def main(argv=None) -> int:
                 model.stop()
         print(f"{result.text}\n[{result.lang}, {result.engine}, {time.monotonic() - started:.1f}s]")
         return 0
-    if WINDOWS:
-        from .win_app import run
-    else:
+    if LINUX:
         from .gtk_app import run
         refresh_menu_entry()
+    else:
+        from .tk_app import run
     return run(config, argv)

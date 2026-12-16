@@ -30,12 +30,16 @@ MAX_SIZE = 200 * 1024 * 1024
 FROZEN = bool(getattr(sys, "frozen", False))
 if sys.platform == "win32":
     ASSET, PARTS = "DotaTranslator-windows.zip", ("DotaTranslator.exe", "README.md", "LICENSE", "THIRD_PARTY.md")
+elif sys.platform == "darwin":  # a .zip would lose the links and permissions inside the app
+    ASSET, PARTS = "DotaTranslator-macos.tar.gz", ("Dota Translator.app",)
 else:
     ASSET, PARTS = "DotaTranslator-linux.tar.gz", ("dota_translator", "dota-translator", "README.md", "LICENSE",
                                                    "THIRD_PARTY.md")
 
 
 def program_dir() -> Path:
+    if FROZEN and sys.platform == "darwin":
+        return Path(sys.executable).parents[3]  # the folder with the .app
     return Path(sys.executable).parent if FROZEN else Path(__file__).resolve().parent.parent
 
 
@@ -49,7 +53,7 @@ def version_key(text: str) -> tuple[int, ...]:
 
 
 def can_install(root: Path) -> bool:
-    if (root / ".git").exists() or (sys.platform == "win32" and not FROZEN):
+    if (root / ".git").exists() or (sys.platform in ("win32", "darwin") and not FROZEN):
         return False
     return os.access(root, os.W_OK)
 
@@ -213,11 +217,14 @@ def apply(root: Path | None = None) -> bool:
 
 
 def start_again(argv: list[str]):
-    """Start the program on disk in place of this one. On Windows the caller still has to exit."""
+    """Start the program on disk in place of this one. On Windows and macOS the caller still has to exit."""
     if FROZEN:
         # Otherwise PyInstaller takes the new process for a child of this one
         env = {**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"}
-        subprocess.Popen([sys.executable, *argv], env=env, close_fds=True)
+        command = [sys.executable]
+        if sys.platform == "darwin":
+            command = ["/usr/bin/open", "-n", str(program_dir() / PARTS[0]), "--args"]
+        subprocess.Popen([*command, *argv], env=env, close_fds=True)
     else:
         launcher = program_dir() / "dota-translator"
         os.execv(sys.executable, [sys.executable, str(launcher), *argv])

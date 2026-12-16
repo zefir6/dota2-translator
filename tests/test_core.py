@@ -48,7 +48,8 @@ class Feed(Base):
 
     def test_server_requires_token(self):
         got, commands = [], []
-        server = gsi.GSIServer(0, "secret", got.append, commands.append)
+        with mock.patch("socket.getfqdn", side_effect=AssertionError("a name lookup can take half a minute")):
+            server = gsi.GSIServer(0, "secret", got.append, commands.append)
         self.addCleanup(server.stop)
 
         def post(body):

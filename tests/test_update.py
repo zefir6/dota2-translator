@@ -12,6 +12,9 @@ from dota_translator import __version__, update
 from dota_translator.translate import TranslationError
 
 
+LAST = update.PARTS[-1]
+
+
 class Update(unittest.TestCase):
     """Through file:// in place of GitHub, with the archive type of this system."""
 
@@ -61,9 +64,9 @@ class Update(unittest.TestCase):
     def test_download_then_swap_at_start(self):
         self.assertTrue(self.check())
         self.assertEqual(self.updater.ready, "99.0.0")
-        self.assertEqual((self.root / "LICENSE").read_text(), "old")  # nothing changes while running
+        self.assertEqual((self.root / LAST).read_text(), "old")  # nothing changes while running
         self.assertTrue(update.apply(self.root))
-        self.assertEqual((self.root / "LICENSE").read_text(), "new")
+        self.assertEqual((self.root / LAST).read_text(), "new")
         self.assertFalse(update.apply(self.root))  # the next start cleans up
         self.assertFalse(update.staging(self.root).exists())
         self.assertEqual(self.content(), {"new"})
@@ -90,7 +93,7 @@ class Update(unittest.TestCase):
         (update.staging(self.root) / update.ASSET).write_bytes(b"x")
         with self.assertLogs("dota_translator.update", "WARNING"):
             self.assertFalse(update.apply(self.root))
-        self.assertEqual((self.root / "LICENSE").read_text(), "old")
+        self.assertEqual((self.root / LAST).read_text(), "old")
 
     def test_incomplete_release_keeps_the_old_version(self):
         self.pack("new", update.PARTS[1:])
@@ -106,7 +109,7 @@ class Update(unittest.TestCase):
 
         def replace(a, b):
             calls.append(a)
-            if len(calls) == 4:
+            if len(calls) == min(4, 2 * len(update.PARTS)):
                 raise OSError("disk full")
             real(a, b)
         with mock.patch.object(update.os, "replace", replace), \

@@ -17,6 +17,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 from typing import Callable
 
 log = logging.getLogger(__name__)
@@ -74,6 +75,15 @@ class ChatReader:
         return out
 
 
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def server_bind(self):
+        """Without the name lookup HTTPServer adds here: on a Mac it can hold up the start for half a minute."""
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
+
+
 class GSIServer:
     def __init__(self, port: int, token: str, on_message: Callable[[ChatMessage], None],
                  on_command: Callable[[str], None] | None = None):
@@ -120,8 +130,7 @@ class GSIServer:
             def log_message(self, *args):
                 pass
 
-        self._server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-        self._server.daemon_threads = True
+        self._server = _Server(("127.0.0.1", port), Handler)
         self.port = self._server.server_port
         threading.Thread(target=self._server.serve_forever, daemon=True).start()
 
@@ -154,6 +163,8 @@ def steam_roots(home: Path) -> list[Path]:
             except OSError:
                 pass
         return roots
+    if sys.platform == "darwin":
+        return [home / "Library/Application Support/Steam"]
     return [home / ".local/share/Steam", home / ".steam/steam",
             home / ".var/app/com.valvesoftware.Steam/.local/share/Steam"]
 

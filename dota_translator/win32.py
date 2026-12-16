@@ -6,6 +6,7 @@ from ctypes import wintypes as w
 
 from . import shortcuts
 
+FONT = "Segoe UI"
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
@@ -86,6 +87,11 @@ def dota_focused() -> bool:
     return title.value == "Dota 2" and cls.value.startswith("SDL")
 
 
+def game_area(window) -> tuple[int, int, int, int]:
+    """(left, top, width, height) of what Dota covers: the main screen."""
+    return 0, 0, window.winfo_screenwidth(), window.winfo_screenheight()
+
+
 def make_overlay(window, transparent: str):
     """Transparent, always on top, invisible to the mouse, never focused, not in the task bar."""
     window.attributes("-topmost", True, "-transparentcolor", transparent)
@@ -96,9 +102,18 @@ def make_overlay(window, transparent: str):
     user32.SetWindowLongPtrW(hwnd, -20, style | 0x80000 | 0x20 | 0x80 | 0x08000000)
 
 
-def raise_overlay(window):
-    """Back above a game that went topmost. SWP_NOSIZE | NOMOVE | NOACTIVATE."""
+def show_overlay(window):
+    """Also back above a game that went topmost. SWP_NOSIZE | NOMOVE | NOACTIVATE."""
+    window.deiconify()
     user32.SetWindowPos(user32.GetAncestor(window.winfo_id(), 2), -1, 0, 0, 0, 0, 0x13)
+
+
+def hide_overlay(window):
+    window.withdraw()
+
+
+def no_frame(window):
+    window.overrideredirect(True)
 
 
 def take_focus(window):
@@ -126,6 +141,16 @@ def copy(text: str) -> bool:
         return False
     finally:
         user32.CloseClipboard()
+
+
+def pressed(event) -> tuple[list[str], str | None]:
+    """(modifiers, key) of a Tk key event, whose keycode is the Windows key code."""
+    mods = [name for name, bit in (("Ctrl", 0x4), ("Alt", 0x20000), ("Shift", 0x1)) if event.state & bit]
+    return mods, shortcuts.BY_CODE.get(event.keycode) or shortcuts.key_name(event.keysym)
+
+
+def may_press_keys() -> bool:
+    return True
 
 
 def _press(*keys: int) -> bool:
@@ -156,7 +181,7 @@ def press_keys(channel: str) -> bool:
 class Hotkeys(threading.Thread):
     """The shortcuts in the settings, held only while Dota is in front so other programs keep those keys."""
 
-    def __init__(self, enabled, chosen, on_press):
+    def __init__(self, _root, enabled, chosen, on_press):
         """chosen() gives {action: "Ctrl+Shift+H"}; on_press(action) runs on this thread."""
         super().__init__(daemon=True)
         self.enabled, self.chosen, self.on_press = enabled, chosen, on_press

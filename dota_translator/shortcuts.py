@@ -1,6 +1,6 @@
 """Keyboard shortcuts as text ("Ctrl+Shift+H") and as Windows RegisterHotKey values. No Windows calls here."""
 
-MODIFIERS = {"alt": 0x1, "ctrl": 0x2, "shift": 0x4, "win": 0x8}  # MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN
+MODIFIERS = {"alt": 0x1, "ctrl": 0x2, "shift": 0x4, "win": 0x8, "cmd": 0x8}  # MOD_ALT, MOD_CONTROL, ...
 MOD_NOREPEAT = 0x4000
 DEFAULTS = {"reply": "Ctrl+Enter", "reply_all": "Ctrl+Shift+Enter", "history": "Ctrl+Shift+H"}
 LABELS = {"reply": "Reply to allies", "reply_all": "Reply to all", "history": "Show recent translations"}
@@ -33,7 +33,7 @@ def normalize(text: str) -> str | None:
         return None
     if not mods and not (key.startswith("F") and len(key) > 1):
         return None  # a bare letter would stop the player typing it
-    ordered = [m for m in ("ctrl", "alt", "shift", "win") if m in mods]
+    ordered = [m for m in ("ctrl", "alt", "shift", "win", "cmd") if m in mods]
     return "+".join([m.capitalize() for m in ordered] + [key])
 
 

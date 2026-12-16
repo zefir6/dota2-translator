@@ -1,6 +1,6 @@
 """The app without its windows: feed -> translation -> overlay, and replies back.
 
-A front end (gtk_app, win_app) gives it:
+A front end (gtk_app, tk_app) gives it:
     call(fn, *args)                    run fn on the UI thread, from any thread
     overlay.line(...) / .remove(row) / .notice(text)
     deliver(text, channel) -> str      put a reply in reach of the player; returns a notice, or ""
