@@ -1,23 +1,25 @@
 import hashlib
 import io
 import json
+import os
 import sys
 import tarfile
 import tempfile
 import threading
 import time
 import unittest
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest import mock
 
-from dota_translator import local, translate, update
+from dota_translator import gsi, local, translate, update
 from dota_translator.config import Config
 
 FAKE_SERVER = r'''#!/usr/bin/env python3
 """Stands in for llama-server: --list-devices, /health and /v1/chat/completions."""
 import json, os, sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
+from socketserver import TCPServer  # HTTPServer looks up its own name, which can take half a minute on a Mac
 args = sys.argv[1:]
 if "--list-devices" in args:
     print("Available devices:\n  Vulkan0: NVIDIA GeForce RTX 3060 (12288 MiB, 11000 MiB free)")
@@ -41,7 +43,7 @@ class H(BaseHTTPRequestHandler):
         self.wfile.write(body)
     def log_message(self, *a):
         pass
-HTTPServer(("127.0.0.1", int(args[args.index("--port") + 1])), H).serve_forever()
+TCPServer(("127.0.0.1", int(args[args.index("--port") + 1])), H).serve_forever()
 '''
 
 
@@ -200,7 +202,7 @@ class Files(BaseHTTPRequestHandler):
 class WithFiles(unittest.TestCase):
     def setUp(self):
         Files.files, Files.requests = {}, []
-        server = ThreadingHTTPServer(("127.0.0.1", 0), Files)
+        server = gsi._Server(("127.0.0.1", 0), Files)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -294,7 +296,7 @@ class Running(WithFiles):
         self.assertEqual(self.local.hardware().gpu.device, "Vulkan0")  # named by --list-devices
         run = self.runs()[0]
         self.assertEqual(run["args"][-4:], ["--device", "Vulkan0", "-ngl", "99"])
-        self.assertGreaterEqual(run["nice"], 10)
+        self.assertGreaterEqual(run["nice"], min(os.nice(0) + 10, 19))  # CI may run us at another priority than 0
         translator = translate.Translator(self.config, self.local)
         self.assertEqual(translator.translate("го рошан", "en"), translate.Translation("go rosh", "ru", "local"))
         self.assertEqual(translator.connect("local").model, "gemma3-4b")
